@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+NAME=lcimg-comfy
+IMG=${LC_IMAGE_IMAGE:-lcimg-comfy:latest}
+MODELS=${LC_IMAGE_MODELS:-/opt/llm/engines/models/image}
+STATE=${LC_STATE:-/var/lib/localcompute}
+OUT=$STATE/image-out
+YIELDED=$STATE/image-yielded
+YIELD=${LC_IMAGE_YIELD:-matcher-5060ti.service matcher-roma-5060ti.service}
+GPU=${LC_IMAGE_GPU:-NVIDIA GeForce RTX 5060 Ti}
+
+D=docker; docker ps -q >/dev/null 2>&1 || D="sudo docker"
+
+uuid() { nvidia-smi --query-gpu=name,uuid --format=csv,noheader | awk -F', ' -v n="$1" '$1 == n {print $2}'; }
+up() { [ -n "$($D ps -q --filter "name=^$NAME\$")" ]; }
+
+give_back() {
+  [ -f "$YIELDED" ] || return 0
+  local u
+  for u in $(cat "$YIELDED"); do sudo -n systemctl start "$u" || echo "lc-image: could not start $u again" >&2; done
+  rm -f "$YIELDED"
+}
+
+stop() {
+  $D rm -f "$NAME" >/dev/null 2>&1 || true
+  give_back
+}
+
+start() {
+  local port=$1 g u
+  up && return 0
+  g=$(uuid "$GPU")
+  [ -n "$g" ] || { echo "lc-image: no card named $GPU" >&2; return 1; }
+  mkdir -p "$OUT"
+  touch "$YIELDED"
+  for u in $YIELD; do
+    if systemctl is-active --quiet "$u"; then
+      sudo -n systemctl stop "$u" || { echo "lc-image: could not stop $u" >&2; give_back; return 1; }
+      echo "$u" >> "$YIELDED"
+    fi
+  done
+  $D rm -f "$NAME" >/dev/null 2>&1 || true
+  $D run -d --name "$NAME" --gpus "\"device=$g\"" --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    -p "127.0.0.1:$port:8188" -v "$MODELS:/comfy/models:ro" -v "$OUT:/out" "$IMG" \
+    --output-directory /out --temp-directory /tmp/comfy --user-directory /tmp/comfy-user >/dev/null
+  for _ in $(seq 300); do
+    curl -sf "http://127.0.0.1:$port/system_stats" >/dev/null && return 0
+    up || break
+    sleep 1
+  done
+  echo "lc-image: ComfyUI did not answer on $port" >&2
+  $D logs --tail 40 "$NAME" >&2 2>&1 || true
+  stop
+  return 1
+}
+
+case ${1:-} in
+  start) start "${2:?port}" ;;
+  stop) stop ;;
+  running) up && echo image; exit 0 ;;
+  *) echo "usage: lc-image start <port> | stop | running" >&2; exit 2 ;;
+esac

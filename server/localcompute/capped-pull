@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""capped-pull: docker pull at a capped rate (the box shares the home link; docker pull has no limit).
+
+    capped-pull <image[:tag]> [--rate 25M] [--dir /opt/llm/engines/images]
+
+Fetches the linux/amd64 manifest and blobs from the registry with curl --limit-rate, one blob at a time, checks
+every blob's sha256, writes a docker-save archive and runs docker load on it. Docker Hub and ghcr.io, anonymous pulls.
+"""
+import argparse, hashlib, json, os, subprocess, sys, tarfile, urllib.request
+
+INDEX = ("application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json")
+MANIFEST = ("application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json")
+
+
+def parse(ref):
+    name, _, tag = ref.partition(":") if "@" not in ref else (ref, "", "")
+    tag = tag or "latest"
+    if name.startswith("ghcr.io/"):
+        repo = name[len("ghcr.io/"):]
+        return name, repo, tag, "https://ghcr.io", f"https://ghcr.io/token?scope=repository:{repo}:pull"
+    repo = name if "/" in name else f"library/{name}"
+    return name, repo, tag, "https://registry-1.docker.io", \
+        f"https://auth.docker.io/token?service=registry.docker.io&scope=repository:{repo}:pull"
+
+
+def get(url, token, accept=None):
+    h = {"Authorization": f"Bearer {token}"}
+    if accept:
+        h["Accept"] = ", ".join(accept)
+    with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=60) as r:
+        return r.read()
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def main():
+    ap = argparse.ArgumentParser(); ap.add_argument("image"); ap.add_argument("--rate", default="25M")
+    ap.add_argument("--dir", default="/opt/llm/engines/images"); a = ap.parse_args()
+    name, repo, tag, reg, auth = parse(a.image)
+    token = json.loads(urllib.request.urlopen(auth, timeout=30).read())["token"]
+    m = json.loads(get(f"{reg}/v2/{repo}/manifests/{tag}", token, INDEX + MANIFEST))
+    if m.get("mediaType") in INDEX or "manifests" in m:
+        pick = [d for d in m["manifests"] if d.get("platform", {}).get("os") == "linux"
+                and d["platform"].get("architecture") == "amd64"]
+        m = json.loads(get(f"{reg}/v2/{repo}/manifests/{pick[0]['digest']}", token, MANIFEST))
+    blobs = [m["config"]] + m["layers"]
+    total = sum(b["size"] for b in blobs)
+    work = os.path.join(a.dir, f"{repo.replace('/', '_')}_{tag}"); os.makedirs(work, exist_ok=True)
+    print(f"{name}:{tag}: {len(m['layers'])} layers, {total / 1e9:.2f} GB at {a.rate}/s", flush=True)
+    files = []
+    for b in blobs:
+        hexd = b["digest"].split(":", 1)[1]; path = os.path.join(work, hexd)
+        if not (os.path.exists(path) and os.path.getsize(path) == b["size"]):
+            print(f"  get {hexd[:12]} {b['size'] / 1e6:.0f} MB", flush=True)
+            subprocess.run(["curl", "-sSfL", "--retry", "5", "-C", "-", "--limit-rate", a.rate, "-o", path,
+                            "-H", f"Authorization: Bearer {token}", f"{reg}/v2/{repo}/blobs/{b['digest']}"], check=True)
+        if sha256(path) != hexd:
+            os.remove(path); sys.exit(f"sha256 mismatch on {hexd}")
+        files.append(hexd)
+    arc = os.path.join(work, "image.tar")
+    with open(os.path.join(work, "manifest.json"), "w") as f:
+        json.dump([{"Config": files[0], "RepoTags": [f"{name}:{tag}"], "Layers": files[1:]}], f)
+    with tarfile.open(arc, "w") as t:
+        t.add(os.path.join(work, "manifest.json"), "manifest.json")
+        for h in dict.fromkeys(files):
+            t.add(os.path.join(work, h), h)
+    d = ["docker"] if subprocess.run(["docker", "ps", "-q"], capture_output=True).returncode == 0 else ["sudo", "-n", "docker"]
+    subprocess.run(d + ["load", "-i", arc], check=True)
+    for h in set(files) | {"manifest.json", "image.tar"}:
+        os.remove(os.path.join(work, h))
+    os.rmdir(work)
+
+
+if __name__ == "__main__":
+    main()

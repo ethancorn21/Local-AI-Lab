@@ -1,11 +1,29 @@
 #!/usr/bin/env python3
-"""lc: the local-compute service from a terminal (lc_client.py says where it is and which token).
+"""lc: the AI box from a terminal: its graphics cards for any command, and its local models.
 
+GPU jobs (docs/local-compute.md, GPU jobs). Run from the project folder; call lc bare, with no pipe and no cd before it.
+  lc run [--gb 8] [--cards 1] [--minutes 60] -- <command>
+                                copies this project to the box, waits in line for a free card with that much
+                                memory, runs the command there, and prints the job's id, state and the end of its log.
+                                It stops at --minutes unless extended. Still going after --wait (100 s): lc wait <id>.
+        --pull PATH             copy PATH (written by the job) back here when it ends (repeatable)
+        --dir FOLDER            the project folder on dev, when the shell is not in it
+        --at BOXDIR             run in a folder that already lives on the box; nothing is copied
+        --big                   copy more than 2 GB (otherwise refused: list what to leave behind in .gpuignore)
+        --mem 12                GB of the box's main memory the job may use
+  lc cards                      every card and who holds it; the jobs running and waiting
+  lc wait <id> [--secs 6900]    wait for a job's end, then its state and the end of its log (exit: the job's own)
+  lc log <id> [--tail 40]       the end of a job's log now
+  lc extend <id> <minutes>      more time for a job before its limit stops it
+  lc stop <id>                  stop a job and free its card
+  lc pull PATH...               copy PATH from this project's folder on the box back here
+
+Local models (lc_client.py says where the service is and which token):
   lc status                     what is loaded, what runs and waits (JSON)
   lc queue                      the same as a table: running, then queued in expected order with expected starts
   lc jobs [--all]               your jobs (--all: everyone's, admin)
   lc job <id> [--wait N]        one job, with its result once done
-  lc ask "<prompt>" [--setup main|big] [--file F]... [--high]   a quick question (--high: next in line)
+  lc ask "<prompt>" [--setup main|big|uncensored] [--file F]... [--high]   a quick question (--high: next in line)
   lc cancel <id>
   admin (~/.config/localcompute/admin-token):
   lc approve <id>               start a job held for approval (GrokBot's swarm and implement jobs)
@@ -13,15 +31,134 @@
   lc resume                     after a pause or a hold (a setup that stopped on its own, e.g. the thermal guard)
   lc load <main|swarm|big>      switch now (after what runs)
 """
-import argparse, json, os, sys
+import argparse, json, os, re, shlex, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import lc_client as lc   # noqa: E402
 
 
+BOX = os.environ.get("LC_BOX", "aibox")
+GPU = os.environ.get("LC_GPU", "/opt/llm/localcompute/gpu")
+WORK = os.environ.get("LC_WORK", "/opt/llm/work")
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+RSYNC = ["rsync", "-a", "--partial", "--mkpath", "--bwlimit=40m", "-e", " ".join(SSH)]
+LEFT_BEHIND = [".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"]
+TOO_WIDE = [os.path.expanduser(p) for p in ("~", "~/code", "~/code/projects", "~/Desktop", "/")]
+GPU_ID = re.compile(r"g[0-9a-f]{6}")
+STILL_GOING = 75
+COPY_LIMIT_GB = 2
+
+
+def box(*args, stdin=None, capture=False):
+    return subprocess.run([*SSH, BOX, shlex.join([GPU, *args])], input=stdin, text=True, capture_output=capture)
+
+
+def project(folder):
+    top = subprocess.run(["git", "-C", folder, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    root = top.stdout.strip() if top.returncode == 0 else folder
+    if os.path.realpath(root) in map(os.path.realpath, TOO_WIDE):
+        sys.exit(f"lc: {root} is not one project; run from inside a project folder, or use --at for a box folder")
+    return root, os.path.relpath(folder, root)
+
+
+def box_folder(root, rel, name=None):
+    return os.path.normpath(os.path.join(WORK, name or os.path.basename(root), rel))
+
+
+def copy_up(root, name, big=False):
+    skip = [f"--exclude={n}" for n in LEFT_BEHIND]
+    if os.path.exists(os.path.join(root, ".gpuignore")):
+        skip.append(f"--exclude-from={os.path.join(root, '.gpuignore')}")
+    target = f"{BOX}:{os.path.join(WORK, name)}/"
+    plan = subprocess.run([*RSYNC, *skip, "--dry-run", "--stats", root + "/", target], capture_output=True, text=True)
+    size = re.search(r"Total transferred file size: ([\d,.]+)", plan.stdout)
+    gb = int(re.sub(r"\D", "", size[1])) / 1e9 if size else 0
+    if plan.returncode != 0:
+        sys.exit(f"lc: could not reach the box: {plan.stderr.strip()[-200:]}")
+    if gb > COPY_LIMIT_GB and not big:
+        sys.exit(f"lc: {gb:.1f} GB would be copied to the box (limit {COPY_LIMIT_GB} GB). List what the job does not "
+                 f"need in {root}/.gpuignore (one rsync pattern a line, e.g. data/ or models/), or pass --big to copy "
+                 "it all, or --at BOXDIR to run in a folder already on the box")
+    if gb > 0.2:
+        print(f"copying {gb:.1f} GB to the box (at most 40 MB/s) ...", flush=True)
+    t0 = time.time()
+    r = subprocess.run([*RSYNC, *skip, root + "/", target])
+    if r.returncode != 0:
+        sys.exit("lc: the copy to the box failed (run it again: it continues where it stopped)")
+    print(f"copied {root} to {BOX}:{os.path.join(WORK, name)} in {time.time() - t0:.0f} s", flush=True)
+
+
+def copy_back(root, rel, name, paths):
+    for path in paths:
+        here = os.path.normpath(os.path.join(root, rel, path))
+        os.makedirs(os.path.dirname(here), exist_ok=True)
+        r = subprocess.run([*RSYNC, f"{BOX}:{box_folder(root, rel, name)}/{path.rstrip('/')}", os.path.dirname(here) + "/"])
+        print(f"copied back {here}" if r.returncode == 0 else f"lc: could not copy back {path}", flush=True)
+
+
+def gpu_run(a):
+    command = a.command[1:] if a.command[:1] == ["--"] else a.command
+    if not command:
+        sys.exit("lc: no command; lc run [--gb 8] -- <command>")
+    here = os.path.abspath(a.dir or os.getcwd())
+    if a.at:
+        root, rel, name, folder = None, None, a.name or os.path.basename(a.at.rstrip("/")), a.at
+    else:
+        root, rel = project(here)
+        name = a.name or os.path.basename(root)
+        folder = box_folder(root, rel, name)
+        copy_up(root, name, a.big)
+    spec = {"cmd": command[0] if len(command) == 1 else shlex.join(command), "dir": folder, "name": name,
+            "gb": a.gb, "cards": a.cards, "minutes": a.minutes, "mem": a.mem}
+    sent = box("submit", stdin=json.dumps(spec), capture=True)
+    if sent.returncode != 0:
+        sys.exit((sent.stderr or sent.stdout).strip() or "lc: could not reach the box")
+    jid = sent.stdout.strip()
+    code = box("wait", jid, "--secs", str(a.wait), "--tail", str(a.tail)).returncode
+    if code == STILL_GOING:
+        print(f"still going. To be told when it ends, run in the background: lc wait {jid}")
+        if a.pull:
+            print(f"then: lc pull {' '.join(a.pull)}")
+        return 0
+    if a.pull and root:
+        copy_back(root, rel, name, a.pull)
+    return code
+
+
+def gpu_command(a):
+    if a.cmd == "run":
+        return gpu_run(a)
+    if a.cmd == "cards":
+        return box("cards").returncode
+    if a.cmd == "wait":
+        return box("wait", a.id, "--secs", str(a.secs), "--tail", str(a.tail)).returncode
+    if a.cmd in ("log", "job"):
+        return box("log", a.id, "--tail", str(getattr(a, "tail", 40))).returncode
+    if a.cmd == "extend":
+        return box("extend", a.id, str(a.minutes)).returncode
+    if a.cmd in ("stop", "cancel"):
+        return box("stop", a.id).returncode
+    root, rel = project(os.getcwd())
+    copy_back(root, rel, a.name or os.path.basename(root), a.paths)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("run")
+    p.add_argument("--gb", type=float, default=8); p.add_argument("--cards", type=int, default=1)
+    p.add_argument("--minutes", type=float, default=60); p.add_argument("--mem", type=float, default=12)
+    p.add_argument("--dir"); p.add_argument("--name"); p.add_argument("--at"); p.add_argument("--big", action="store_true")
+    p.add_argument("--wait", type=float, default=100); p.add_argument("--tail", type=int, default=20)
+    p.add_argument("--pull", action="append", default=[]); p.add_argument("command", nargs=argparse.REMAINDER)
+    sub.add_parser("cards")
+    p = sub.add_parser("wait"); p.add_argument("id"); p.add_argument("--secs", type=float, default=6900)
+    p.add_argument("--tail", type=int, default=20)
+    p = sub.add_parser("log"); p.add_argument("id"); p.add_argument("--tail", type=int, default=40)
+    p = sub.add_parser("extend"); p.add_argument("id"); p.add_argument("minutes", type=float)
+    sub.add_parser("stop").add_argument("id")
+    p = sub.add_parser("pull"); p.add_argument("paths", nargs="+"); p.add_argument("--name")
     sub.add_parser("status")
     sub.add_parser("queue")
     p = sub.add_parser("jobs"); p.add_argument("--all", action="store_true")
@@ -33,8 +170,10 @@ def main():
     p = sub.add_parser("approve"); p.add_argument("id")
     p = sub.add_parser("pause"); p.add_argument("--stop", action="store_true")
     sub.add_parser("resume")
-    p = sub.add_parser("load"); p.add_argument("setup", choices=["main", "swarm", "big"])
+    p = sub.add_parser("load"); p.add_argument("setup", choices=["main", "swarm", "big", "uncensored"])
     a = ap.parse_args()
+    if a.cmd in ("run", "cards", "wait", "log", "extend", "stop", "pull") or GPU_ID.fullmatch(getattr(a, "id", "") or ""):
+        sys.exit(gpu_command(a))
     admin = a.cmd in ("approve", "pause", "resume", "load") or (a.cmd == "jobs" and a.all)
     c = lc.Client(admin=admin)
     try:

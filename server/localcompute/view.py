@@ -20,6 +20,10 @@ tools they call. The page reads the view through the feeder: GET /view on lcd, f
 
 A session is the page's "run": it starts when work starts after a quiet spell and ends GAP seconds after the last
 agent stops; the page then plays the last public session again. Ended jobs stay on the page for LINGER seconds.
+
+The trace (2026-10-26) is not part of the view: each job's own events as they happened (real relative paths, the
+findings, the checks' reasons, the answers), kept for the job's caller alone (lcd: GET /jobs/<id>/agents), so the
+caller's own canvas (switchboard) can show its local agents at work on its own code. Nothing of it reaches /view.
 """
 import collections, os, re, threading, time
 
@@ -31,15 +35,16 @@ SCRUB = [
     (re.compile(r"\b[\w-]+\.(?:ts\.net|local|lan|internal|home)\b", re.I), "<host>"),
     (re.compile(r"\b(?:sk|ghp|gho|ghu|ghs|xox[abp]|AKIA|AIza|hf|lc)[_-]?[A-Za-z0-9_-]{12,}"), "<key>"),
     (re.compile(r"\b[A-Fa-f0-9]{32,}\b"), "<hex>"),
-    (re.compile(r"\b[A-Za-z0-9+=_-]{48,}\b"), "<token>"),   # no slash: a long relative path is not a token (10-25)
+    (re.compile(r"\b[A-Za-z0-9+=_-]{48,}\b"), "<token>"),
 ]
 WINDOW, LINE_CHARS, TEXT_CHARS, NOTE_CHARS, DIFF_LINES = 40, 200, 4000, 600, 30
-LINGER = int(os.environ.get("LC_VIEW_LINGER", "120"))   # s an ended job (its agents, its files) stays on the page
-GAP = int(os.environ.get("LC_VIEW_GAP", "90"))          # s without a working agent before the session ends
-RING = 3000            # recent events kept for the feeder
-MAX_FILES = 1500       # a job's territory; files past this are not drawn
-MAX_AGENTS = 800       # agents on the page; the oldest ended go first
-DOOR = "door"          # the pseudo-job of the door's chats
+LINGER = int(os.environ.get("LC_VIEW_LINGER", "120"))
+GAP = int(os.environ.get("LC_VIEW_GAP", "90"))
+RING = 3000
+MAX_FILES = 1500
+MAX_AGENTS = 800
+DOOR = "door"
+TRACE_JOBS, TRACE_EVENTS, TRACE_TEXT = 100, 20000, 4000
 END = {"finish": "done", "no tool call": "done", "stopped": "done", "cap": "cap", "context full": "cap",
        "max_turns": "max", "pass": "pass", "fail": "fail"}
 TOOL = re.compile(r"[^\w.-]")
@@ -79,20 +84,24 @@ class View:
     def __init__(self):
         self.lock = threading.RLock()
         self.seq = 0
-        self.ring = collections.deque(maxlen=RING)   # (seq, event)
-        self.session = None         # {"id", "t0", "done"}
-        self.jobs = {}              # lcd's job id -> the job as shown ({"hidden": True} or {"alias": parent id})
-        self.agents = {}            # page id ("s001") -> agent
-        self.keys = {}              # (job id, lcd's name for the agent) -> page id
-        self.files = {}             # page key ("swarm 3/d01/f002.py") -> file
+        self.ring = collections.deque(maxlen=RING)
+        self.session = None
+        self.jobs = {}
+        self.agents = {}
+        self.keys = {}
+        self.files = {}
         self.profiles, self.pv = {}, 0
         self.last_work = 0.0
         self.n_agent = self.n_job = 0
+        self.trace = collections.OrderedDict()
+        self.tseq = 0
 
-    # ---- jobs ----
     def job_start(self, jid, kind, setup, policy, label=None, task=None, caller=None, parent=None):
         """a job starts; parent: a verify job's swarm, whose page entry it joins (its checks land on the swarm's files)"""
         with self.lock:
+            if self.real(jid) and not self.real(jid)["ended"]:
+                self.real(jid)["state"] = "running"
+                return
             if policy == "hidden":
                 self.jobs[jid] = {"hidden": True}
                 return
@@ -105,7 +114,7 @@ class View:
             self.touch()
             self.n_job += 1
             shown = scrub(label or "public code", 60) if policy == "public" else None
-            if policy == "public":   # the repository's name (a path prefix on the page: no slash); the folder in label
+            if policy == "public":
                 tag = shown.split("/")[0].strip() or "public code"
                 taken = {j.get("tag") for j in self.jobs.values()}
                 tag = next(t for t in [tag] + [f"{tag} {i}" for i in range(2, 99)] if t not in taken)
@@ -150,7 +159,7 @@ class View:
     def job_end(self, jid, state):
         with self.lock:
             j = self.jobs.get(jid)
-            if not j or "alias" in j:   # a verify job: its swarm ends with it (lcd ends both)
+            if not j or "alias" in j:
                 return
             if j.get("hidden"):
                 self.jobs.pop(jid, None)
@@ -161,12 +170,11 @@ class View:
                     a["st"] = a["end"] = "done" if state == "done" else "stop"
             self.touch()
 
-    # ---- the policy, applied ----
     def path(self, j, p):
         p = norm(p)
         if j["policy"] == "public":
             return f"{j['tag']}/{scrub(p, 160)}"
-        if p not in j["names"]:   # numbered files in numbered folders, extension kept, in order of first sight
+        if p not in j["names"]:
             parts = p.split("/")
             ds = []
             for i in range(len(parts) - 1):
@@ -194,10 +202,9 @@ class View:
     def text(self, j, s, n):
         return scrub(s, n) if j["policy"] == "public" and s else None
 
-    # ---- agents and their events ----
     def touch(self):
         now = time.time()
-        if self.session is None or self.session["done"]:   # a new session: nothing of the last one stays
+        if self.session is None or self.session["done"]:
             self.session = {"id": f"lab-{int(now)}", "t0": now, "done": False}
             self.drop({jid for jid, j in self.jobs.items() if j.get("ended") or jid == DOOR})
         self.last_work = now
@@ -217,6 +224,8 @@ class View:
     def expect(self, jid, keys, role):
         """agents that will start (a swarm's areas past the scouts at once): on the page from the start, waiting"""
         with self.lock:
+            for key in keys:
+                self.traced(jid, key, "wait", role, {})
             j = self.real(jid)
             if j:
                 for key in keys:
@@ -224,16 +233,17 @@ class View:
 
     def ev(self, jid, key, ev, role="scout", root=None, **kw):
         with self.lock:
+            self.traced(jid, key, ev, role, kw)
             if not self.real(jid):
                 return None
-            self.touch()   # (a new session drops what ended in the last one, the door's pseudo-job with it)
+            self.touch()
             j = self.real(jid)
             if not j:
                 return None
             sid = self.agent(j, j["id"], key, role)
             a = self.agents[sid]
             a["t"] = t = time.time()
-            if a["end"] is not None and ev in ("start", "ask"):   # a door conversation's next request
+            if a["end"] is not None and ev in ("start", "ask"):
                 a["end"] = None
             out = {"t": round(t, 2), "s": sid, "ev": ev, "job": j["tag"]}
             if ev == "start":
@@ -265,7 +275,7 @@ class View:
                 f = self.path(j, kw.get("path")); a["st"], a["file"] = "report", f; a["found"] += 1
                 self.files.setdefault(f, {"lines": 0, "read": 0, "found": 0, "r": [], "job": j["tag"]})["found"] += 1
                 out.update(path=f, line=int(kw.get("line") or 0), text=self.text(j, kw.get("finding"), NOTE_CHARS))
-            elif ev == "edit":   # write_file or edit_file of the implementation agent
+            elif ev == "edit":
                 f = self.path(j, kw.get("path")); a["st"], a["file"] = "edit", f; a["found"] += 1
                 old = str(kw.get("old") or "").split("\n") if kw.get("old") is not None else []
                 new = str(kw.get("new") or "").split("\n")
@@ -300,7 +310,7 @@ class View:
                 out.update(end=a["end"], turns=a["turn"], found=a["found"])
             else:
                 return None
-            out = {k: v for k, v in out.items() if v is not None}   # a shape job's events carry no text key at all
+            out = {k: v for k, v in out.items() if v is not None}
             self.seq += 1
             self.ring.append((self.seq, out))
             return out
@@ -313,12 +323,41 @@ class View:
         if not root:
             return 0
         full = os.path.realpath(os.path.join(root, norm(p)))
-        try:   # shape: the length only, never the text
+        try:
             return sum(1 for _ in open(full, "rb")) if full.startswith(root + os.sep) else 0
         except OSError:
             return 0
 
-    # ---- the door's chats ----
+    def traced(self, jid, key, ev, role, kw):
+        if jid == DOOR:
+            return
+        t = self.trace.get(jid)
+        if t is None:
+            t = self.trace[jid] = collections.deque(maxlen=TRACE_EVENTS)
+            while len(self.trace) > TRACE_JOBS:
+                self.trace.popitem(last=False)
+        self.tseq += 1
+        e = {"n": self.tseq, "t": round(time.time(), 2), "job": jid, "agent": str(key), "role": role, "ev": ev}
+        for k, v in kw.items():
+            if k == "path":
+                v = norm(v) if v else None
+            if isinstance(v, str):
+                v = v[:TRACE_TEXT]
+            elif isinstance(v, (list, tuple)):
+                v = [str(x)[:300] for x in list(v)[:60]]
+            elif not isinstance(v, (int, float, bool, type(None))):
+                v = str(v)[:300]
+            e[k] = v
+        t.append(e)
+
+    def trace_since(self, jids, since, limit=3000):
+        """the events of these jobs after `since`, oldest first; reset: lcd restarted since (the caller starts over)"""
+        with self.lock:
+            reset = since > self.tseq
+            since = 0 if reset else since
+            evs = sorted((e for j in jids for e in self.trace.get(j, ()) if e["n"] > since), key=lambda e: e["n"])[:limit]
+            return {"seq": evs[-1]["n"] if evs else since, "events": evs, "reset": reset}
+
     def door_start(self, caller, policy, messages):
         """a chat through the OpenAI door: one agent per conversation (its first two messages name it); -> a key"""
         if policy == "hidden":
@@ -343,7 +382,6 @@ class View:
             self.ev(DOOR, key, "answer", role="chat", tokens=(usage or {}).get("completion_tokens") or 0)
             self.ev(DOOR, key, "end", role="chat", end="finish" if ok else "error")
 
-    # ---- what the feeder reads ----
     def prune(self, now):
         gone = {jid for jid, j in self.jobs.items() if j.get("ended") and now - j["ended"] > LINGER}
         door = self.jobs.get(DOOR)
@@ -379,7 +417,7 @@ class View:
             self.prune(now)
             working = (any(a["end"] is None and a["st"] != "wait" for a in self.agents.values())
                        or any("tag" in j and not j["ended"] and j["tag"] != DOOR for j in self.jobs.values())
-                       or lab.get("state") == "switching")   # a switch for queued work is part of the work
+                       or lab.get("state") == "switching")
             if working:
                 self.last_work = now
             elif self.session and not self.session["done"] and now - self.last_work > GAP:

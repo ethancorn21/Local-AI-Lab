@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+MODELS=${LC_IMAGE_MODELS:-/opt/llm/engines/models/image}
+IMG=${LC_IMAGE_IMAGE:-lcimg-comfy:latest}
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=Comfy-Org/Qwen-Image-2.1
+FILES="diffusion_models/qwen_image_2.1_int8_convrot.safetensors text_encoders/qwen3vl_8b_int8_convrot.safetensors vae/qwen_image_2.1_vae_bf16.safetensors"
+D=docker; docker ps -q >/dev/null 2>&1 || D="sudo docker"
+
+rebuild=0
+[ "${1:-}" = "--rebuild" ] && { rebuild=1; shift; }
+ref=${1:-$(git ls-remote https://github.com/Comfy-Org/ComfyUI refs/heads/master | cut -f1)}
+
+drv=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1 | cut -d. -f1)
+idx=https://download.pytorch.org/whl/cu128
+[ "$drv" -ge 580 ] && idx=https://download.pytorch.org/whl/cu130
+
+if [ $rebuild = 1 ] || ! $D image inspect "$IMG" >/dev/null 2>&1; then
+  echo "building $IMG: ComfyUI $ref, torch from $idx"
+  $D build -t "$IMG" --build-arg COMFY_REF="$ref" --build-arg TORCH_INDEX="$idx" -f "$HERE/comfy.Dockerfile" "$HERE"
+fi
+
+meta=$(curl -sf "https://huggingface.co/api/models/$REPO?blobs=true")
+for f in $FILES; do
+  sha=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(next(s["lfs"]["sha256"] for s in d["siblings"] if s["rfilename"] == sys.argv[2]))' "$meta" "$f")
+  dst="$MODELS/$f"
+  mkdir -p "$(dirname "$dst")"
+  if [ -f "$dst" ] && echo "$sha  $dst" | sha256sum -c --quiet 2>/dev/null; then
+    echo "have $f"; continue
+  fi
+  echo "fetching $f"
+  curl -fL --retry 5 -C - -o "$dst.part" "https://huggingface.co/$REPO/resolve/main/$f"
+  echo "$sha  $dst.part" | sha256sum -c --quiet || { echo "checksum mismatch: $f" >&2; exit 1; }
+  mv "$dst.part" "$dst"
+done
+echo "ComfyUI $ref" > "$MODELS/INSTALLED"
+echo "done: $IMG, models in $MODELS"

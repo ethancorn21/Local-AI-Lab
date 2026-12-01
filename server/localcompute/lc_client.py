@@ -4,7 +4,7 @@ Where the service is and who the caller is, in this order: the LC_URL and LC_TOK
 ~/.config/localcompute/url and ~/.config/localcompute/token (admin actions: ~/.config/localcompute/admin-token).
 Without a url, http://127.0.0.1:8080 (on the AI box itself).
 """
-import io, json, os, subprocess, tarfile, urllib.error, urllib.request
+import base64, io, json, os, shutil, subprocess, tarfile, urllib.error, urllib.request
 
 CONF = os.path.expanduser("~/.config/localcompute")
 CACHE = os.path.expanduser("~/.cache/localcompute")
@@ -110,8 +110,19 @@ def pack(path, public=False):
     return data, n, skipped
 
 
+def caller_session():
+    """the agent session this runs in, as switchboard names it (SWITCHBOARD_SESSION, else Claude Code's own id), or None"""
+    if os.environ.get("SWITCHBOARD_SESSION"):
+        return os.environ["SWITCHBOARD_SESSION"]
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    return f"claude-code:{sid}" if sid else None
+
+
 def remember(jid, **kw):
-    """what the caller's side knows about a job (the folder it came from), for later"""
+    """what the caller's side knows about a job (the folder it came from, the session that sent it), for later;
+    switchboard hangs the job's card under that session's"""
+    if caller_session() and "session" not in kw:
+        kw["session"] = caller_session()
     os.makedirs(CACHE, exist_ok=True)
     p = os.path.join(CACHE, "jobs.json")
     try:
@@ -187,6 +198,33 @@ def describe(j, folder=None):
             lines.append(f"{f['path']}:{f['line']}{v}{n} {f['finding']}")
         if len(fs) > 80:
             lines.append(f"... {len(fs) - 80} more in {full}")
+    elif j["kind"] == "loop":
+        why = {"met": "the goal is met", "passes": "it reached its passes", "cancelled": "cancelled",
+               "failing": "the model failed three passes in a row"}.get(r.get("reason"), r.get("reason"))
+        lines.append(f"{r['passes']} pass{'' if r['passes'] == 1 else 'es'}; it ended: {why}")
+        for x in r["history"][-15:]:
+            lines.append(f"  pass {x['n']}: {x['summary'] or x['end']}"
+                         + ("" if x["check"] is None else f" (check {'passed' if x['check'] else 'failed'})"))
+        if r.get("patch"):
+            pf = os.path.join(CACHE, f"{j['id']}.patch")
+            open(pf, "w").write(r["patch"])
+            lines.append(f"patch: {pf} ({r['patch'].count(chr(10))} lines)")
+            if folder:
+                lines.append(f"apply: {apply_command(folder, pf)}")
+        if r.get("notes"):
+            lines += ["", "its last notes:", r["notes"][-2000:]]
+        if r.get("check"):
+            lines += ["", "the last check:", r["check"]["output"][-1500:]]
+    elif j["kind"] == "image":
+        png = os.path.join(CACHE, f"{j['id']}.png")
+        open(png, "wb").write(base64.b64decode(r["png_b64"]))
+        out = recall(j["id"]).get("out")
+        if out:
+            os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+            shutil.copyfile(png, out)
+            png = out
+        lines.append(f"image: {png} ({r['width']}x{r['height']}, seed {r['seed']}, {r['steps']} steps, {r['model']}, "
+                     f"{r['seconds']} s)")
     elif j["kind"] == "implement":
         tries = ", ".join(f"{a['end']} after {a['turns']} turns" for a in r["attempts"])
         lines.append(f"tests {'PASS' if r['passed'] else 'never passed'}; attempts: {tries}")

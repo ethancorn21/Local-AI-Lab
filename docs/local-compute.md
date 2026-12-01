@@ -4,6 +4,10 @@ Status (2026-10-24): running on the AI box in place of the production model serv
 calls it through MCP, GrokBot and scripts through HTTP. The setups and their settings come from the
 [serving bench](serving-bench.md).
 
+**Since 2026-12-01 the cards are compute first** ([gpu-jobs.md](gpu-jobs.md)): `lc run -- <command>` runs any
+command on a free card, no setup stays loaded when idle (`LC_IDLE_SETUP=`, `LC_IDLE_UNLOAD=600`), and an idle setup
+leaves when a GPU job waits for the 3090s. What follows describes the models, which now load on the first request.
+
 ## What it is
 
 On 2026-10-17 the agent harness was scrapped for one service that callers hand work to with "setup X, do this". The
@@ -22,13 +26,36 @@ runs each job there. A caller never starts or stops a model server; it names a s
 
 | Setup | Model and engine | Context | What it is for | Measured (serving bench) |
 |---|---|---|---|---|
-| main | Qwen3.8-27B, production's 4-bit build; vLLM, tensor parallel over both 3090s, MTP with 1 draft token, a Mamba checkpoint every 4,080 tokens | 262k (8 agents at 128k) | the default: chat, the implementation agent, the swarm's check | 8 agents at 128k, 35 tok/s each; 81-90 tok/s alone; 30/42 held-out coding attempts, 12 of 14 tasks with retries |
+| main | Qwen3.8-27B, production's 4-bit build; vLLM, tensor parallel over both 3090s, MTP with 1 draft token, a Mamba checkpoint every 4,080 tokens | 262k (8 agents at 128k) | the default: chat, the implementation agent, the swarm's check; reads pictures (up to 8 a request, since 11-30) | 8 agents at 128k, 35 tok/s each; 81-90 tok/s alone; 30/42 held-out coding attempts, 12 of 14 tasks with retries |
 | swarm | Qwen3.6-35B-A3B, 4-bit AWQ; vLLM over both 3090s | 64k a scout | swarm jobs | about 42 of 60 planted bugs in a 44k-line codebase in 30 minutes |
 | big | Qwen3.8-Flash-Next IQ3_S on Strata, split by hand at layer 27 | 262k | one long read: a whole codebase or log in one prompt | 118-121 tok/s for one request; reads 175k tokens in 46 s (main: 188 s); holds up best at 191k |
+| uncensored | huihui-ai's abliterated Qwen3.8-27B (refusal direction removed), ababaka's W4A16 AutoRound build already through HyperQwen's prepare; main's arm otherwise | 262k | the owner's research chats through the webchat (`server/webchat/`: Open WebUI, web search through a private SearXNG); its token's chats are high, and the setup lingers `LC_LINGER` (300 s) after the last answer, then main comes back | not measured; first live switch from a busy main 206 s |
+| image | Qwen-Image-2.1 on ComfyUI, the RTX 5060 Ti alone: int8 transformer (7.3 GB), Qwen3-VL-8B int8 encoder (9.4 GB), VAE | - | pictures: mockups, sketches, diagrams, examples (Claude writes the prompt) | not yet measured on the card |
 
-Only one setup runs at a time: each takes both 3090s. A switch costs 1.5-2 minutes (measured live
-on 10-24: to main 84-85 s, to big 104 s, to swarm 113 s). The RTX 5060 Ti stays with the ancient-works matchers that own it; the bench measured a 4B swarm on it beside main at no cost to main, but at the
-4B's quality, so it is not a setup.
+Only one setup runs at a time: each takes both 3090s. A failed start holds the service with the cards empty until `lc resume` (2026-11-06: the first `uncensored` build failed HyperQwen's verify and Vivarium waited 2 minutes, until lcd was restarted): check a new model with `verify.sh --no-server` in a container without GPUs first; its only failure must be "torch cannot see a CUDA GPU". A switch costs 1.5-2 minutes (measured live
+on 10-24: to main 84-85 s, to big 104 s, to swarm 113 s). The RTX 5060 Ti is not part of that: the bench measured a
+4B swarm on it beside main at no cost to main, but at the 4B's quality, so no text setup uses it.
+
+### Image (since 2026-10-29)
+
+The owner, 2026-10-29: image generation "on the local box as a 4th option", "the strongest model available", "only
+on the 5060". So `image` is its own lane, not a fourth setup in the switching sense: it never touches the 3090s, so
+an image job neither waits for a switch nor causes one, and text work goes on beside it. One image at a time, high
+first. The first image job starts ComfyUI on the card (`lc-image start`), which first stops the ancient-works matchers
+that otherwise hold it (`matcher-5060ti`, `matcher-roma-5060ti`; the owner agreed they give way); `LC_IMAGE_IDLE`
+(300 s) after the last image the setup stops and the matchers start again. The model files do not fit beside them.
+
+Why Qwen-Image-2.1 (research note in the sigma-logscale project, `research/04-image-model-5060ti.md`): on the
+Artificial Analysis text-to-image arena (10-29) the strongest open models that fit 16 GB are FLUX 3 Image Klein (1043)
+and Qwen-Image-2.1 (1042), level; Qwen's is not gated, has ComfyUI's own workflow, and its line leads on rendered text,
+which mockups need. The workflow is ComfyUI's (`benchmarks/image_qwen_image_2_1_t2i.json`: 25 steps, cfg 1, euler)
+less its optional prompt rewriter, since Claude writes the prompt. FLUX 3 Klein (layout boxes) is a candidate second
+model once its licence is accepted: a download and another workflow.
+
+Install once (as the service's account): `server/localcompute/lc-image-install` builds the `lcimg-comfy` image
+(ComfyUI at the newest master, PyTorch for CUDA 12.8 or 13 by the driver) and fetches the three files with their
+Hub checksums into `/opt/llm/engines/models/image/`. The account needs `sudo systemctl stop/start` for the matcher
+units. Not yet run on the box.
 
 ## Callers
 
@@ -42,6 +69,9 @@ on 10-24: to main 84-85 s, to big 104 s, to swarm 113 s). The RTX 5060 Ti stays 
 | (swarm, implement) | `public: true` for code that is public anyway: its text shows on the swarm page (below); needs a git repository whose commit is pushed, and sends only tracked files |
 | `swarm` | packs a folder (git-tracked files), sends it, starts a swarm job: a bug hunt, or a brief of what to look for; `verify` adds main's check |
 | `implement` | packs a folder, sends a spec and a test command; the implementation agent edits a sandboxed copy until the tests pass |
+| `loop` | packs a folder, sends a goal (and a check command); the implementation agent works on it pass after pass until the check passes, a pass says the goal is met, or never (until cancelled or its passes run out) |
+| `loop` | packs a folder, sends a goal, a check command and `until`/`passes`: the implementation agent works on it pass after pass (see Jobs, loop); `job` shows its passes, `cancel` stops it with the patch so far |
+| `steer` | corrects or directs one of your running loops: every later pass is told it first |
 | `job` | a job's state and result: an answer, findings (saved in full to `~/.cache/localcompute/`), or a patch file with the command that applies it |
 | `status`, `cancel` | what is loaded, what runs and waits with expected starts; cancel a job |
 
@@ -73,8 +103,10 @@ Every request but `/health` carries a bearer token.
 |---|---|
 | `POST /v1/chat/completions`, `GET /v1/models` | OpenAI-compatible; waits (up to 30 min) for its setup to be loaded; `X-Priority: high` (or `"priority": "high"`) for a token marked high |
 | `POST /uploads` | body: a `.tar.gz` (at most 64 MB, 512 MB unpacked) of the files a job works on → `{"upload": id}`; only its uploader can use it |
-| `POST /jobs` | `{"kind": "chat", "setup", "messages", "thinking", "max_tokens"}`, `{"kind": "swarm", "upload", "brief", "glob", "areas", "verify"}` or `{"kind": "implement", "upload", "spec", "test_command", "protect", "attempts", "max_turns", "test_timeout"}`, each with `"priority": "high"` or `"normal"` (default); swarm and implement also `"public": true` and `"label"` (the page's name for it) |
+| `POST /jobs` | `{"kind": "chat", "setup", "messages", "thinking", "max_tokens"}`, `{"kind": "swarm", "upload", "brief", "glob", "areas", "verify"}` `{"kind": "implement", "upload", "spec", "test_command", "protect", "attempts", "max_turns", "test_timeout"}` or `{"kind": "loop", "upload", "goal", "check", "until" (check, done or never), "passes" (20; at most 10,000), "max_turns" (a pass, 40), "protect", "test_timeout"}`, each with `"priority": "high"` or `"normal"` (default); swarm and implement also `"public": true` and `"label"` (the page's name for it) |
 | `GET /jobs`, `GET /jobs/<id>[?wait=N]` | the caller's own jobs (a queued one with its `position` and `starts_in_s`, a running one with `ends_in_s`); `wait` holds the request up to N s (at most 600) for the job's end |
+| `POST /jobs/<id>/steer` | `{"text"}`: the loop's caller corrects or directs it; every later pass is told it first, before its own notes (up to 20 kept; 409 once the loop has ended) |
+| `GET /jobs/<id>/agents[?since=N]` | the job's agents at work, as they happened: each scout, check and attempt's events with real relative paths and text (view.py's trace, kept in memory for the last 100 jobs). The job's caller only, not even an admin: switchboard's canvas shows a caller its own local agents with it (2026-10-26) |
 | `POST /jobs/<id>/cancel`, `POST /jobs/<id>/approve` | approve: admin only |
 | `GET /status` | loaded setup, drain, switches, expected lengths, and the queue in expected order with expected starts and ends (other callers' jobs without ids or content) |
 | `GET /view[?since=N&pv=M]` | the swarm page's view (below): the lab, every job shaped by its policy, the events after `since`, the minimaps when they changed since `pv`; tokens with the `view` scope or admins |
@@ -103,6 +135,25 @@ Every request but `/health` carries a bearer token.
   changed (`git apply` or `patch -p1`), the end of the last test run and the agent's summary; when nothing passed,
   every attempt's diff. The bench's best use of the 27B was retrying against tests until an attempt passes (12 of 14
   held-out tasks); `run_tests` in the loop is that retry.
+
+- **loop** (2026-10-26, the owner: "I want them to be able to continuously loop over a problem"): the implementation
+  agent on a goal, pass after pass, in the loop's own sandboxed copy of the project, which keeps every pass's changes.
+  Each pass starts fresh: it is told the goal, every earlier pass's one-line summary (with the check's result), the
+  notes the last pass left (its `note` tool) and the last check's output; it takes one step, leaves notes, and ends
+  with `finish(summary, done)`. After each pass lcd runs the check (`check`, in the tests' sandbox). The loop ends
+  when the check passes (`until: check`, the default with a check), when a pass says done (`until: done`, the default
+  without one), or never (`until: never`): until it is cancelled or reaches `passes`; also after three passes in a row
+  where the model failed. Between passes the job goes back in its setup's line (`created` set to now), so other work
+  and setup switches get their turn: a loop never holds the box. With a check, the usual test files are protected.
+  Its folder keeps its copy, notes and history, so a loop running when lcd restarts goes on from its last finished
+  pass. Cancelled or done, the result is every pass (`history`), the last notes and check, and the patch of all its
+  changes (`patch -p1`). Loops need the implement scope and are held for approval where implement jobs are
+  (GrokBot's). The swarm page shows a loop as one job whose agents are its passes; its notes stay in the caller's
+  trace (`GET /jobs/<id>/agents`) only. A pass is told its turns up front ("one area, not the whole project") and,
+  four turns before its last, to write its notes and finish; one that still leaves none gets notes listing what it
+  read. Its caller can steer it (`POST /jobs/<id>/steer`): the first real loops (2026-10-27) made one harmful change
+  (removed the only decode of a URL segment, calling it a second one) and fixed a bug that was not there (a Workers
+  API it took for async), and kept building on them; told to put them back, the next pass does.
 
 **The tests' sandbox.** `run_tests` runs the test command under bubblewrap: the project at `/work`, read-only `/usr`
 and the few `/etc` files Python needs, its own `/tmp`, no network, no other process, no `/home`, `/opt`, `/var` or the
@@ -192,6 +243,7 @@ names a caller on the page (Claude's and GrokBot's tokens are named; others show
 | Service | `localcompute.service` (runs `/opt/llm/localcompute/lcd.py serve`, as the admin account with the docker group); `journalctl -u localcompute` |
 | Code | `server/localcompute/` → `/opt/llm/localcompute/` (with `server/bench/scout.py`) |
 | Setups | `lc-setup start <setup> <port>`, `stop`, `running`, `gpu-busy`; containers `lc-main`, `lc-swarm`, `lc-big` on 127.0.0.1:8101-8103; engine logs saved to `/var/lib/localcompute/setup/` when a setup stops |
+| Image | `lc-image start <port>`, `stop`, `running`; container `lcimg-comfy` on 127.0.0.1:8104 (not `lc-`: `lc-setup stop` removes every `lc-` container); units it stopped in `/var/lib/localcompute/image-yielded`; tokens need the `image` scope (`lcd.py token set <name> --scopes chat,swarm,implement,image`) |
 | State | `/var/lib/localcompute/` (jobs.db, jobs/, uploads/, requests.log) |
 | Thermal guard | `server/thermal/hwtemps-log`: a 3090 at 88 C stops any `lc-*` or `bench-*` container (since 2026-10-24; the bench's ran unguarded before) |
 | Production containers | `hyperqwen-single-1` and `hyperqwen-c-single-1` stay stopped, restart policy `no` (they held one card each; the service needs both) |
@@ -204,8 +256,10 @@ lcd adopts it.
 
 ## Tests
 
+The GPU job runner has its own test, `analysis/tests/test_gpu.py` ([gpu-jobs.md](gpu-jobs.md), Tests).
+
 `analysis/tests/test_localcompute.py` runs lcd end to end with a stub `lc-setup` that starts stub OpenAI servers
-answering with scripted tool calls: no model, no GPU, about two minutes (needs bubblewrap, so it runs on the box). 79
+answering with scripted tool calls: no model, no GPU, about two minutes (needs bubblewrap, so it runs on the box). 111
 checks: tokens, the hold while the bench runs, the idle setup, the OpenAI door plain and streamed, a switch to big
 and back, chat jobs, a swarm with main's check (main → swarm → main), globs, the implementation agent (a protected
 test file refused, finish refused before the tests pass, the patch applying with `patch -p1`), the sandbox (no
@@ -215,7 +269,11 @@ batching, a drain at once for high work, backfill of a short job and a door chat
 line with high work first, the plan's order and its run in that order (main → big → swarm → main), the queue's view
 per caller, the swarm page's view (a poller keeps every `/view` answer of the whole run: no text, file name or prompt
 of a job not marked public ever appears in them, nor a token; a public job's lines and findings do; a hidden caller's
-jobs never show; the feeder's token can do nothing else; sessions end after quiet), and the MCP server over stdio. Run it with `LC_SANDBOX_SCOPE=1` to use the
+jobs never show; the feeder's token can do nothing else; sessions end after quiet), the image lane with a stub
+ComfyUI and a stub `lc-image` (off until image work; started once, never by a switch, main staying loaded; ComfyUI
+gets the model's workflow with the job's prompt, size and seed; the PNG comes back; the card goes back after idle;
+cancel interrupts; a token without the image scope is refused; the MCP tool saves the PNG where asked), and the MCP
+server over stdio. Run it with `LC_SANDBOX_SCOPE=1` to use the
 systemd scope as the service does.
 
 ## Not done, on purpose
@@ -223,6 +281,7 @@ systemd scope as the service does.
 - No web search for the scouts or the agent: they read what they are given. (keenable.ai or the VM's SearXNG, if a
   job needs it.)
 - The implementation agent runs tests with the system Python only: no project dependencies, no other languages yet.
-- The 5060 Ti is not a setup (above).
+- No text setup on the 5060 Ti (above); it holds the image lane, and the matchers when that is off.
+- Images from text only: Qwen-Image-2.1 also edits images (up to 10 references, masks); not wired up yet.
 - GrokBot's side (its software and how it calls models) is configured by the owner: the base URL and its token are
   all it needs.

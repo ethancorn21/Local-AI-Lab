@@ -12,10 +12,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lc_client as lc   # noqa: E402
 
 INSTRUCTIONS = (
-    "The owner's AI box at home: local models on two RTX 3090s, free to use (no API cost), private, and slower than "
-    "you. Use it when work can be handed off: a well-specified change with tests (implement), a wide read of a "
+    "The owner's AI box at home is extra compute for any project: three graphics cards (two 24 GB, one 16 GB). This "
+    "machine has no GPU and 8 CPU threads, so run GPU work there, not here: in Bash, from the project folder, "
+    "`lc run --gb 12 -- <command>` copies the folder to the box, waits in line for a free card and runs the command; "
+    "`lc cards` shows the cards; `lc run -h` has the rest (call lc bare: no pipe, no cd before it). "
+    "The tools below are the box's local models, loaded on the first request (2-4 min when cold), private and "
+    "weaker than you. Use them when work can be handed off: a well-specified change with tests (implement), a wide read of a "
     "codebase for bugs or for something specific (swarm), or reading large files you would rather not spend your "
-    "context on (ask with files). Jobs queue; the box switches models as needed (1.5-2 min a switch). Check the "
+    "context on (ask with files), or a picture: a mockup, sketch, diagram or example the owner asks to see (image, "
+    "you write the prompt). Jobs queue; the box switches models as needed (1.5-2 min a switch), and waits while a GPU job holds a 3090. Check the "
     "results: the local models are weaker than you, a patch is a proposal, swarm findings are leads.")
 
 PUBLIC = ("true: this job's text (the code its agents read, findings, diffs, test output) shows on the owner's public "
@@ -77,6 +82,48 @@ TOOLS = [
          "public": {"type": "boolean", "default": False, "description": PUBLIC},
          "priority": {"type": "string", "enum": ["normal", "high"], "default": "normal", "description": PRIORITY}},
      "required": ["path", "spec", "test_command"]}},
+    {"name": "loop", "description": (
+        "Put the local implementation agent (Qwen3.8-27B) on a problem in a loop: pass after pass it works on the goal "
+        "in its own sandboxed copy of the folder, which keeps every pass's changes; each pass starts fresh with the goal, "
+        "every earlier pass's summary and the notes the last one left. It goes on until the check command passes "
+        "(until=check, the default when there is a check), until a pass says the goal is met (until=done), or never "
+        "(until=never: until you cancel it or it reaches passes). Between passes it goes back in line, so other work "
+        "runs. The job tool shows how far it is; cancel stops it and gives the patch so far. The check runs with no "
+        "network and only the box's system Python 3.14 with pytest. Returns a job id."),
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string"}, "goal": {"type": "string", "description": "the problem, as for a person who will work on it for a while"},
+         "check": {"type": "string", "description": "run from the folder's root; exit 0 means done, e.g. python3 -m pytest -q"},
+         "until": {"type": "string", "enum": ["check", "done", "never"]},
+         "passes": {"type": "integer", "default": 20, "minimum": 1, "maximum": 10000, "description": "at most this many passes"},
+         "max_turns": {"type": "integer", "default": 40, "description": "turns a pass"},
+         "protect": {"type": "array", "items": {"type": "string"}, "description": "globs it may not change (default with a check: the usual test names)"},
+         "public": {"type": "boolean", "default": False, "description": PUBLIC},
+         "priority": {"type": "string", "enum": ["normal", "high"], "default": "normal", "description": PRIORITY}},
+     "required": ["path", "goal"]}},
+    {"name": "image", "description": (
+        "Draw a picture on the AI box: Qwen-Image-2.1 on the RTX 5060 Ti (beside the text models, no switch; the "
+        "first image after a quiet spell also starts the image setup, about a minute). For a mockup, UI sketch, "
+        "diagram or example the owner wants to see. Write the prompt the way the model reads best: one long, concrete "
+        "paragraph describing the finished image as if looking at it (subject, layout from top to bottom and left to "
+        "right, style, colours, lighting), with every piece of text that must appear written out in double quotes "
+        "and where it sits. Saves the PNG on this machine and returns its path; show it to the owner with that path. "
+        "Look at it before you show it: the model can misspell or misplace things, and a second seed or a sharper "
+        "prompt fixes most of it."),
+     "inputSchema": {"type": "object", "properties": {
+         "prompt": {"type": "string"},
+         "negative": {"type": "string", "description": "what to keep out (little effect at the default settings)"},
+         "width": {"type": "integer", "default": 1024, "description": "multiple of 16, 256-2048"},
+         "height": {"type": "integer", "default": 1024, "description": "multiple of 16, 256-2048"},
+         "steps": {"type": "integer", "default": 25},
+         "seed": {"type": "integer", "description": "the same seed and prompt give the same image; leave out for a new one"},
+         "out": {"type": "string", "description": "where to save the PNG (default: ~/.cache/localcompute/<job>.png)"},
+         "priority": {"type": "string", "enum": ["normal", "high"], "default": "normal", "description": PRIORITY},
+         "wait_seconds": {"type": "integer", "default": 600}}, "required": ["prompt"]}},
+    {"name": "steer", "description": (
+        "Correct or direct one of your running loop jobs: every later pass is told this first, before its own notes "
+        "(e.g. a change of its that was wrong and must be put back, an area to leave alone, what to do next)."),
+     "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "text": {"type": "string"}},
+                     "required": ["id", "text"]}},
     {"name": "job", "description": "A local-compute job's state and, once done, its result (waits up to wait_seconds).",
      "inputSchema": {"type": "object", "properties": {"id": {"type": "string"},
                                                        "wait_seconds": {"type": "integer", "default": 60}}, "required": ["id"]}},
@@ -125,6 +172,19 @@ def call(name, a):
         j, note = submit_folder(c, a["path"], {"kind": "implement", **{k: a[k] for k in (
             "spec", "test_command", "protect", "attempts", "max_turns", "test_timeout", "priority", "public") if k in a}})
         return f"implement job {j['id']} {j['state']}{lc.place(j)}: {note}. The patch comes with the job tool."
+    if name == "loop":
+        j, note = submit_folder(c, a["path"], {"kind": "loop", **{k: a[k] for k in (
+            "goal", "check", "until", "passes", "max_turns", "protect", "priority", "public") if k in a}})
+        return f"loop job {j['id']} {j['state']}{lc.place(j)}: {note}. Its passes and, once it ends, its patch come with the job tool."
+    if name == "image":
+        j = c.call("POST", "/jobs", {"kind": "image", **{k: a[k] for k in (
+            "prompt", "negative", "width", "height", "steps", "seed", "priority") if k in a}})
+        lc.remember(j["id"], kind="image", **({"out": os.path.realpath(os.path.expanduser(a["out"]))} if a.get("out") else {}))
+        j = c.wait(j["id"], a.get("wait_seconds", 600))
+        return lc.describe(j) + "\n(still drawing: ask the job tool later)" * (j["state"] not in ("done", "failed", "cancelled"))
+    if name == "steer":
+        r = c.call("POST", f"/jobs/{a['id']}/steer", {"text": a["text"]})
+        return f"loop {a['id']}: its next passes are told this first ({r['steering']} instruction(s) so far)."
     if name == "job":
         j = c.wait(a["id"], a.get("wait_seconds", 60))
         return lc.describe(j, lc.recall(a["id"]).get("folder"))
@@ -146,7 +206,7 @@ def send(obj):
         sys.stdout.write(json.dumps(obj) + "\n"); sys.stdout.flush()
 
 
-def tool_call(mid, params):   # in its own thread: a long ask must not hold up the next call
+def tool_call(mid, params):
     try:
         res = {"content": [{"type": "text", "text": call(params["name"], params.get("arguments") or {})}]}
     except (RuntimeError, OSError, ValueError, KeyError, SystemExit) as e:
@@ -164,7 +224,7 @@ def main():
         except ValueError:
             continue
         mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
-        if mid is None:   # a notification: nothing to answer
+        if mid is None:
             continue
         try:
             if method == "initialize":
