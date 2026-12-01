@@ -1,5 +1,4 @@
 #!/bin/bash
-# run_mutant.sh <id> : copy the clone, apply mutant <id>, run the suite (timing tests excluded), keep the junit xml.
 SP=${SP:?set SP to a work dir holding fpmut/ (a clone with .venv and node_modules), pw/ (playwright browsers), mutants.json}
 id=$1; d=$SP/mut/w$id; rm -rf "$d"; mkdir -p $SP/mut
 cp -c -R $SP/fpmut "$d" || exit 1

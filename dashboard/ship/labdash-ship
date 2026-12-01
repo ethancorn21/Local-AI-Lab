@@ -33,11 +33,11 @@ HOME = os.path.expanduser("~")
 PROJECTS = os.environ.get("LABDASH_PROJECTS", os.path.join(HOME, "projects"))
 HIDDEN = os.environ.get("LABDASH_HIDDEN", os.path.join(HOME, ".agent-kit", "dashboard-hidden"))
 SPRINT_TOOL = os.environ.get("LABDASH_SPRINT", os.path.join(HOME, "bin", "sprint-progress"))
-CACHE = os.environ.get("LABDASH_CACHE", os.path.join(HOME, ".cache", "labdash"))   # finished sessions' timeline entries
-RECENT = 6 * 3600          # a project whose loop stopped stays on the console this long after its last session
-FLUSH = 0.3                # streamed text goes up at most this often per event
-SNAP_EVERY = 10            # seconds between task / sprint snapshots (sent only when they changed)
-SCAN_EVERY = 20            # seconds between looks for new or stopped loops
+CACHE = os.environ.get("LABDASH_CACHE", os.path.join(HOME, ".cache", "labdash"))
+RECENT = 6 * 3600
+FLUSH = 0.3
+SNAP_EVERY = 10
+SCAN_EVERY = 20
 CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
@@ -97,8 +97,6 @@ def task_parts(rel):
     return (m.group(1), m.group(2).replace("-", " ")) if m else ("", rel or "")
 
 
-# ------------------------------------------------------------------------------------------------ the lead
-
 LEAD_DIR = os.environ.get("LABDASH_LEAD", os.path.join(HOME, ".agent-kit", "lead"))
 LEAD_STALE_MIN = int(os.environ.get("LEAD_STALE_MIN", "30"))
 
@@ -123,7 +121,7 @@ def lead_snapshot(only, channels):
         with open(os.path.join(LEAD_DIR, "journal.jsonl"), "rb") as fh:
             start = max(0, os.fstat(fh.fileno()).st_size - 65536)
             fh.seek(start)
-            tail = fh.read().decode("utf-8", "replace").splitlines()[1 if start else 0:]   # a cut first line is dropped
+            tail = fh.read().decode("utf-8", "replace").splitlines()[1 if start else 0:]
     except OSError:
         tail = []
     for l in tail:
@@ -135,8 +133,6 @@ def lead_snapshot(only, channels):
             rows.append({k: str(r.get(k, ""))[:400] for k in ("time", "who", "project", "event", "task", "detail")})
     return {"locks": locks, "jobs": jobs, "journal": rows[-40:]}
 
-
-# ------------------------------------------------------------------------------------------------ which projects
 
 def visible(only):
     """Project directory names to ship. Hidden ones are dropped by name, before anything inside them is opened."""
@@ -161,8 +157,6 @@ def team_env(path):
             env[m.group(1)] = m.group(2)
     return env
 
-
-# ------------------------------------------------------------------------------------------------ Pi events -> console events
 
 def result_text(e, key="result"):
     content = (e.get(key) or {}).get("content") or []
@@ -235,7 +229,7 @@ def tool_result(name, a, e):
     if name == "bash":
         tailtext = "\n".join(text.rstrip().split("\n")[-6:])
         p = re.findall(r"(\d+) passed", tailtext)
-        f = re.findall(r"(\d+) failed", tailtext)   # pytest's "2 failed, 4 warnings" has no "passed" at all
+        f = re.findall(r"(\d+) failed", tailtext)
         meta = {"pass": int(p[-1]) if p else 0, "fail": int(f[-1]) if f else 0} if p or f else ""
         cls = lambda l: "f" if re.search(r"\b(FAILED|Error|error:|Traceback)\b", l) else ("p" if re.search(r"\b\d+ passed\b", l) and not re.search(r"failed", l) else "")
         return meta, {"out": [[cls(l), l] for l in out_lines(text)]}, False
@@ -324,17 +318,17 @@ class Session:
                 self.close_stream()
                 text = "".join(c.get("text", "") for c in (msg.get("content") or []) if isinstance(c, dict)).strip()
                 self.user_msgs += 1
-                if self.user_msgs == 1:   # the loop's prompt for this session
+                if self.user_msgs == 1:
                     _, sep, extra = text.partition("The human sent you")
                     if sep:
                         self.emit("ev", {"id": self.new_id(), "t": "you", "text": clean(sep + extra, 4000), "note": "in this session's prompt"})
-                elif text.startswith("[Message from the human"):   # human-messages.ts, from the inbox mid-session
+                elif text.startswith("[Message from the human"):
                     self.emit("ev", {"id": self.new_id(), "t": "you", "text": clean(text.partition("\n")[2].strip(), 4000), "note": "delivered"})
-                else:   # the harness's own nudges: [harness] lines, wrap-up and prep notices
+                else:
                     self.emit("ev", {"id": self.new_id(), "t": "sys", "text": clean(first_line(text), 400)})
             elif msg.get("role") == "assistant" and isinstance(msg.get("usage"), dict):
                 total = msg["usage"].get("totalTokens")
-                if isinstance(total, int) and total > 0:   # an aborted request reports 0
+                if isinstance(total, int) and total > 0:
                     self.emit("meta", {"ctx": total})
         elif t == "tool_execution_start":
             self.close_stream()
@@ -355,7 +349,7 @@ class Session:
         elif t == "tool_execution_end":
             eid, name, args = self.tools.pop(e.get("toolCallId"), (None, e.get("toolName"), {}))
             meta, body, err = tool_result(name, args, e)
-            if eid is None:   # its start was before this file's replay window
+            if eid is None:
                 kind, target, _ = tool_head(name, args)
                 eid = self.new_id()
                 self.emit("ev", {"id": eid, "t": "tool", "kind": kind, "target": clean(target, 300), "meta": "", "running": True})
@@ -364,7 +358,7 @@ class Session:
                 upd["error"] = True
             self.emit("upd", {"id": eid, "set": upd})
             c = None if err else change(name, args, meta, body)
-            if c:   # numbered as session_changes numbers them, so the history and the live stream name the same entries
+            if c:
                 self.counts[c[0]] = self.counts.get(c[0], 0) + 1
                 if self.live:
                     self.emit("flow_node", {"node": {**c[1], "id": f"{self.n}:{c[0]}{self.counts[c[0]]}", "iter": self.n,
@@ -378,8 +372,6 @@ class Session:
             self.close_stream()
             self.activity("session finished")
 
-
-# ------------------------------------------------------------------------------------------------ one loop = one channel
 
 def parse_task(text):
     """A task file -> its parts for the console's task panel."""
@@ -558,7 +550,7 @@ class Channel:
             self.start_session(newest)
         if self.sess:
             self.sess_off, self.sess_part, lines = self.read_new(self.sess_path, self.sess_off, self.sess_part)
-            self.sess.live = not replay   # replayed changes reach the timeline from the history, placed by file position
+            self.sess.live = not replay
             for raw in lines:
                 try:
                     e = json.loads(raw)
@@ -584,7 +576,6 @@ class Channel:
         if self.sess and not alive_pi and self.meta.get("activity") not in ("session finished", "between sessions"):
             self.set_meta(activity="between sessions")
 
-    # ---- the task panel
     def history(self, task_file):
         path = self.agent_dir("iterations.jsonl")
         try:
@@ -634,7 +625,7 @@ class Channel:
                 for f in sorted(os.listdir(os.path.join(main, "tasks"))):
                     if not f.endswith(".md") or f.startswith(tid + "-"):
                         continue
-                    head = read(os.path.join(main, "tasks", f)) or ""   # whole: see board()
+                    head = read(os.path.join(main, "tasks", f)) or ""
                     dm = re.search(r"^Depends on:\s*(.*)$", head, re.M | re.I)
                     if dm and any(d.lstrip("0") == tid.lstrip("0") for d in re.findall(r"\b\d+[a-z]*\b", dm.group(1))):
                         if task_status(os.path.join(main, "tasks", f)) not in ("done", "dropped"):
@@ -668,7 +659,6 @@ class Channel:
             if isinstance(r, dict) and isinstance(r.get("iter"), int) and r.get("end"):
                 self.send({"op": "flow_sess", "ch": self.name, "sess": session_row(r)})
 
-    # ---- commands from the console
     def message(self, text, stop):
         inbox = self.agent_dir("inbox")
         os.makedirs(inbox, exist_ok=True)
@@ -694,8 +684,6 @@ class Channel:
         os.replace(tmp, path)
 
 
-# ------------------------------------------------------------------------------------------------ sprint boards
-
 def board(main):
     try:
         p = json.loads(subprocess.run([SPRINT_TOOL, main, "--json"], capture_output=True, text=True, timeout=30).stdout)
@@ -712,8 +700,6 @@ def board(main):
 
     def info(tid):
         f = files.get(tid)
-        # the whole file: a Depends on line can sit below a long Goal (frontpage 2026-10-07: 238's at byte 4173, and a
-        # 4000-byte read showed it "ready to start" while it waited for 234 and 237)
         text = read(os.path.join(tasks_dir, f)) if f else ""
         title = next((re.sub(r"^\d+[a-z]*[:.)]?\s*", "", l[2:].strip()) for l in (text or "").splitlines() if l.startswith("# ")), task_parts(f or "")[1])
         dm = re.search(r"^Depends on:\s*(.*)$", text or "", re.M | re.I)
@@ -729,7 +715,7 @@ def board(main):
         elif tid in p.get("in_progress", []):
             agent = (p.get("by_agent") or {}).get(tid)
             boxes = None
-            if agent:   # its live copy, in the agent's worktree
+            if agent:
                 wt = f"{main}.{agent}"
                 t = parse_task(read(os.path.join(wt, "tasks", f), 60000)) if f and os.path.isdir(wt) else None
                 if t and t["checks"]:
@@ -740,15 +726,13 @@ def board(main):
             for d in deps:
                 df = files.get(d.zfill(3) if d.isdigit() else d)
                 if not df:
-                    missing.append(d)   # named by a split, never written: the driver has the session write it first
+                    missing.append(d)
                 if not df or task_status(os.path.join(tasks_dir, df)) not in ("done", "dropped"):
                     waits.append(d)
             opened.append({"id": tid, "title": title, "waits": waits, "missing": missing})
     done.reverse()
     return {"total": p.get("total"), "done": done, "building": building, "open": opened}
 
-
-# ------------------------------------------------------------------------------------------------ the timeline
 
 MARKS = [(re.compile(r"team: (tasks/\S+) merged into main"), "merged"), (re.compile(r"team: (tasks/\S+) handed over to agent"), "handed"),
          (re.compile(r"team: (tasks/\S+) split\b"), "split"), (re.compile(r"NEW TASK by agent: (tasks/\S+)"), "new task"),
@@ -804,7 +788,7 @@ def session_changes(path, start, end, cache_dir):
     with open(path, "rb") as fh:
         for raw in fh:
             pos += len(raw)
-            if b'"tool_execution_' not in raw:   # most lines are streamed text: skip them unparsed
+            if b'"tool_execution_' not in raw:
                 continue
             try:
                 e = json.loads(raw)
@@ -882,7 +866,7 @@ def history(name, path, main, out):
             r = rows.get(n)
             f = os.path.join(agent, "sessions", f"iter-{n:04d}.jsonl")
             end = iso_epoch(r["end"]) if r and r.get("end") else None
-            if end is None and n != newest:   # a prep session (no row) or one cut short: it ended when its file stopped growing
+            if end is None and n != newest:
                 try:
                     end = os.path.getmtime(f)
                 except OSError:
@@ -894,13 +878,11 @@ def history(name, path, main, out):
             out.put({"op": "flow_sess", "ch": name, "sess": sess})
             for node, body in session_changes(f, t, int(end) if end else None, os.path.join(CACHE, name)):
                 out.put({"op": "flow_node", "ch": name, "node": node, "body": body})
-            time.sleep(0.05)   # the first read of a sprint is ~1 GB: leave the disk to the agents' test runs in between
+            time.sleep(0.05)
         out.put({"op": "flow_done", "ch": name})
     except Exception as exc:
         fault(f"{name} (timeline history)", exc)
 
-
-# ------------------------------------------------------------------------------------------------ the link
 
 class Link:
     """The connection to the AI box: lines up, commands down. Reconnects with backoff; every new connection gets a full
@@ -996,7 +978,7 @@ def main():
         channels.clear()
         boards.clear()
         lead_last[0] = None
-        hist_threads.clear()   # a restarted server has no timeline: every agent's history is sent again
+        hist_threads.clear()
         scan()
         send({"op": "synced", "channels": sorted(channels), "projects": [os.path.basename(m) for m in mains()]})
 
@@ -1011,7 +993,7 @@ def main():
         while link.alive() and not broken[0]:
             for c in list(channels.values()):
                 c.guarded("its stream", c.poll)
-            for _ in range(400):   # the timeline's history, a slice per turn so the live streams stay live
+            for _ in range(400):
                 try:
                     item = flow_q.get_nowait()
                 except queue.Empty:
@@ -1078,7 +1060,7 @@ def main():
                     ch.answer(ask, text)
                     ch.snapshot()
                 send({"op": "ack", "id": cid, "ok": True})
-            except Exception as e:   # a refused or failed command is answered, never fatal
+            except Exception as e:
                 send({"op": "ack", "id": cid, "ok": False, "error": str(e)[:200]})
         if stdio:
             return

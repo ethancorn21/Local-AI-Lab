@@ -7,7 +7,6 @@ first text). Pairs go to ~/ab/pairs.json shuffled, labelled only by a random id;
 """
 import json, os, random, re, subprocess, statistics as st, sys
 
-# where each arm keeps its hand-over notes (arm O = Oh My Pi with PROGRESS.md notes, A2/B2 = repeats of A/B)
 TASK_NOTES = {"B", "B2"}
 
 HOME = os.path.expanduser("~")
@@ -45,7 +44,7 @@ def first_actions(d, it, n=8):
             continue
         u = m.get("usage") or {}
         ctx = u.get("totalTokens") or ctx
-        think += u.get("reasoning") or u.get("reasoningTokens") or 0   # Pi: reasoning, Oh My Pi: reasoningTokens
+        think += u.get("reasoning") or u.get("reasoningTokens") or 0
         for c in m.get("content") or []:
             if c.get("type") == "text" and not text and c.get("text", "").strip():
                 text = c["text"].strip()[:600]

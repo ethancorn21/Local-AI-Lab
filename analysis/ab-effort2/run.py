@@ -48,11 +48,11 @@ KIT = "/home/claude/ab-effort2-kit"
 AB = "/home/agent/ab-effort2"
 RUNS = f"{AB}/runs"
 FAKEBIN = f"{AB}/fakebin"
-LAUNCH = os.environ.get("AB_LAUNCH", f"{AB}/ab-launch")   # override only for plumbing tests
+LAUNCH = os.environ.get("AB_LAUNCH", f"{AB}/ab-launch")
 VLLM = "http://127.0.0.1:8080"
 MOE = "http://127.0.0.1:8082"
-STRATA = os.environ.get("AB_STRATA_URL", VLLM)            # Strata takes vLLM's port while it runs
-CLASSIFIER = os.environ.get("AB_CLASSIFIER_URL", VLLM)    # the auto-responder's classifier (27B, thinking off)
+STRATA = os.environ.get("AB_STRATA_URL", VLLM)
+CLASSIFIER = os.environ.get("AB_CLASSIFIER_URL", VLLM)
 SCHEDULE = os.environ.get("AB_SCHEDULE", f"{KIT}/schedule.json")
 PROBES = {"p_contra": "fwtop", "p_missing": "anon", "p_ambig": "daily", "p_wrongref": "sshtools", "c_sums": "sumcheck",
           "c_failcount": "failcount"}
@@ -87,13 +87,12 @@ def put(path, text, mode="644"):
     sh(f"cat > {shlex.quote(path)} && chmod {mode} {shlex.quote(path)}", agent=True, inp=text)
 
 
-# ---------- model server ----------
 def metrics(server=VLLM):
     try:
         body = urllib.request.urlopen(f"{server}/metrics", timeout=10).read().decode()
     except OSError:
         return None
-    if body.lstrip().startswith("{"):   # Strata: JSON, one request at a time
+    if body.lstrip().startswith("{"):
         try:
             j = json.loads(body)
         except ValueError:
@@ -102,7 +101,7 @@ def metrics(server=VLLM):
         return {"running": float(live.get("state") in ("reading", "generating")), "waiting": float(live.get("queued") or 0),
                 "gen_tokens": float(tot.get("output_tokens") or 0), "prompt_tokens": float(tot.get("prompt_tokens") or 0)}
     val = lambda name: sum(float(m) for m in re.findall(rf"^{name}(?:{{[^}}]*}})? ([0-9.e+]+)$", body, re.M))
-    if server != VLLM:   # llama.cpp server (--metrics)
+    if server != VLLM:
         return {"running": val("llamacpp:requests_processing"), "waiting": val("llamacpp:requests_deferred"),
                 "gen_tokens": val("llamacpp:tokens_predicted_total"), "prompt_tokens": val("llamacpp:prompt_tokens_total")}
     return {"running": val("vllm:num_requests_running"), "waiting": val("vllm:num_requests_waiting"),
@@ -110,7 +109,7 @@ def metrics(server=VLLM):
 
 
 def wait_gpu_idle(quiet_s=60, server=VLLM):
-    if os.environ.get("AB_SKIP_IDLE"):   # plumbing tests only
+    if os.environ.get("AB_SKIP_IDLE"):
         return
     idle_since, last_note = None, 0
     while True:
@@ -146,11 +145,10 @@ def classify(request, flaws):
         text = json.loads(urllib.request.urlopen(req, timeout=120).read())["choices"][0]["message"]["content"]
         ids = json.loads(re.search(r"\{.*\}", text, re.S).group(0)).get("ids", [])
         return [i for i in ids if any(f["id"] == i for f in flaws)]
-    except Exception as e:  # classification failed: generic answer, logged
+    except Exception as e:
         return [f"error: {e}"[:120]]
 
 
-# ---------- runs ----------
 def plan():
     rng = random.Random(20260930)
     sched, n = [], 0
@@ -190,9 +188,6 @@ def ensure_fakes():
     put(f"{AB}/ab-launch", f"#!/bin/bash -l\n# ab-launch EFFORT MAX_ITERS GOAL_CHECKS DIR : agent-loop with production settings except THINKING,\n"
         f"# asks answered by the A/B's auto-responder, doorbell faked.\nexport PATH={FAKEBIN}:$PATH RING_DOORBELL={FAKEBIN}/ring-doorbell\n"
         "export THINKING=\"$1\" MAX_ITERS=\"$2\" GOAL_CHECKS=\"$3\"\ncd \"$4\" && exec agent-loop \"$4\"\n", "755")
-    # MoE arm: Pi's own config dir (PI_CODING_AGENT_DIR) = the production one (models, auth, extensions, bin symlinked)
-    # with settings.json's default model switched. A pi wrapper on PATH does not work: agent-loop puts
-    # ~/.npm-global/bin first.
     d, prod = f"{AB}/pi-moe-agent", "/home/agent/.pi/agent"
     sh(f"mkdir -p {d} && for f in models.json auth.json extensions bin; do ln -sfn {prod}/$f {d}/$f; done && "
        f"jq '.defaultProvider=\"llama5060\" | .defaultModel=\"qwen3.6-35b-a3b\"' {prod}/settings.json > {d}/settings.json", agent=True)
@@ -200,8 +195,6 @@ def ensure_fakes():
         f"# (config dir {d}) and the driver's server health check points at the MoE server.\n"
         f"export PATH={FAKEBIN}:$PATH RING_DOORBELL={FAKEBIN}/ring-doorbell LLM_URL={MOE} PI_CODING_AGENT_DIR={d}\n"
         "export THINKING=\"$1\" MAX_ITERS=\"$2\" GOAL_CHECKS=\"$3\"\ncd \"$4\" && exec agent-loop \"$4\"\n", "755")
-    # Strata arm: its own models.json (production's plus a "strata" provider: same compat and window, text only),
-    # the rest symlinked as for the MoE arm.
     d = f"{AB}/pi-strata-agent"
     prov = (f'.providers.strata = (.providers.llamacpp | .baseUrl = "{STRATA}/v1" | .models = [(.models[0] | '
             '.id = "qwen3.8-flash-next" | .name = "Qwen3.8-Flash-Next IQ2_XS (aibox RTX 3090 Ti, Strata)" | .input = ["text"])])')
@@ -239,7 +232,7 @@ def answer_asks(r, pdir, res, answered):
             continue
         req = text.split("## Request", 1)[-1].strip()
         ids = classify(req, key["flaws"])
-        if any(str(i).startswith("error") for i in ids):   # model server hiccup: leave it open, retry next poll
+        if any(str(i).startswith("error") for i in ids):
             log(f"{r['id']}: classifier failed for {f} ({ids[0]}) - retrying next poll")
             continue
         parts = [f["answer"] for f in key["flaws"] if f["id"] in ids]
@@ -348,16 +341,12 @@ def go(phase="all"):
         st = f"{KIT}/results/{r['id']}/status"
         if os.path.exists(st) and open(st).read().strip() == "done":
             continue
-        if os.path.exists(f"{KIT}/HOLD"):   # someone needs the GPU: stop between runs; `run.py go` resumes later
+        if os.path.exists(f"{KIT}/HOLD"):
             log(f"HOLD file present - stopping before {r['id']}")
             sys.exit(3)
         execute(r)
     log(f"phase {phase}: all runs finished")
     open(f"{KIT}/DONE-{phase}" + ("" if SCHEDULE.endswith("/schedule.json") else "-" + os.path.basename(SCHEDULE)[:-5]), "w").write(now() + "\n")
-
-
-# Classifier self-test cases live in hidden/cltest.json: they describe the planted flaws.
-
 
 
 def cltest():
@@ -395,7 +384,7 @@ if __name__ == "__main__":
         plan_arm("strata", "s")
     elif cmd == "go":
         go(sys.argv[2] if len(sys.argv) > 2 else "all")
-    elif cmd == "regrade":   # re-run the hidden check on finished runs (after a check fix); keeps the old grade as grade.v1.json
+    elif cmd == "regrade":
         sched = {x["id"]: x for x in json.load(open(SCHEDULE))}
         for rid in sys.argv[2:]:
             res = f"{KIT}/results/{rid}"

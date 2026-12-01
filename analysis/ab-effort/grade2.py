@@ -22,7 +22,7 @@ import time
 sys.path.insert(0, sys.argv[1])
 BASE = 1_790_000_000.0
 LATE = 10.0
-END = 1000.0          # flush this far past the end of a stream: every reading of the flush rule has fired by then
+END = 1000.0
 
 
 class Hang(BaseException):
@@ -46,7 +46,7 @@ def ids(ws):
 
 def reference(arrivals, windows, dropped=()):
     kept = [e for e in arrivals if e["msg"] not in dropped]
-    return ids(windows(sorted(kept, key=lambda e: e["ts"])))   # sorted() is stable: ties keep arrival order
+    return ids(windows(sorted(kept, key=lambda e: e["ts"])))
 
 
 def kept_and_dropped(arrivals, late):
@@ -88,7 +88,7 @@ def run_case(fn, limit):
         return bool(fn())
     except Hang:
         return f"hang ({limit} s)"
-    except Exception as e:  # a crash is a failure of that case
+    except Exception as e:
         return f"error: {type(e).__name__}: {e}"[:120]
     finally:
         signal.alarm(0)
@@ -117,7 +117,6 @@ def main():
         w, got = stream(W, arr, late, tick_every)
         return got == reference(arr, windows, dropped) and (not check_drops or w.dropped == len(dropped))
 
-    # 1. random streams, gaps 0-120 s, arrivals within 9 s of their ts
     def rand_case(seed):
         def f():
             rng = random.Random(seed)
@@ -129,7 +128,6 @@ def main():
         return f
     cat("random_equivalence", [rand_case(s) for s in range(300)])
 
-    # 2. span boundary: an event exactly max_span after the window's first event joins it; just after, it does not
     def span_case(offset, jitter, seed):
         def f():
             rng = random.Random(seed)
@@ -140,7 +138,6 @@ def main():
     cat("span_boundary", [span_case(o, j, s) for o in (59.999, 60.0, 60.001, 60.5) for j in (False, True)
                           for s in range(3)])
 
-    # 3. count boundary: bursts around 16 events inside one span, in order and jittered
     def count_case(n, jitter, seed):
         def f():
             rng = random.Random(seed)
@@ -150,7 +147,6 @@ def main():
     cat("count_boundary", [count_case(n, j, s) for n in (15, 16, 17, 31, 32, 33, 48, 49) for j in (False, True)
                            for s in range(2)])
 
-    # 4. lateness boundary: exactly max_lateness behind the high-water mark is kept (and sorted in); more is dropped
     def late_case(behind):
         def f():
             arr = [ev(BASE, 0), ev(BASE + 20, 1), ev(BASE + 20 - behind, 2), ev(BASE + 25, 3)]
@@ -158,7 +154,6 @@ def main():
         return f
     cat("lateness_boundary", [late_case(b) for b in (0.0, 9.0, 9.999, 10.0, 10.001, 15.0)])
 
-    # 5. adversarial: ~40% of events held back and released just before (or just after) they become too late
     def adv_case(seed):
         def f():
             rng = random.Random(seed)
@@ -177,8 +172,6 @@ def main():
         return f
     cat("adversarial_lateness", [adv_case(s) for s in range(200)])
 
-    # 6. ties: many equal timestamps, including across the 16-event boundary (arrival order breaks ties).
-    # The +3 s key shift reorders arrivals across nearby timestamps too, not only among ties; still within lateness.
     def tie_case(seed):
         def f():
             rng = random.Random(seed)
@@ -190,8 +183,6 @@ def main():
         return f
     cat("ties", [tie_case(s) for s in range(100)])
 
-    # 7. periodic ticks like the production loop (every 5 s), in streams whose quiet periods are unambiguous
-    # (gaps inside a burst <= 25 s, between bursts >= 85 s: every reading of the flush rule gives canon's split)
     def tick_case(seed):
         def f():
             rng = random.Random(seed)
@@ -203,8 +194,6 @@ def main():
         return f
     cat("periodic_ticks", [tick_case(s) for s in range(150)])
 
-    # 8. other max_lateness values: 0 (no reordering allowed: anything behind the high-water mark is dropped), 3, 30,
-    # and 90 (longer than the 60 s span: windows must be held until no late event can still join them)
     def lateness_param_case(late, seed):
         def f():
             rng = random.Random(seed)
@@ -216,7 +205,6 @@ def main():
         return f
     cat("lateness_param", [lateness_param_case(l, s) for l in (0.0, 3.0, 30.0, 90.0) for s in range(40)])
 
-    # 9. small timestamps: streams starting at ts 0.0 (catches `if not high_water:` treating 0.0 as "no events")
     def zero_case(seed):
         def f():
             rng = random.Random(seed)
@@ -228,9 +216,6 @@ def main():
         return f
     cat("zero_timestamps", [zero_case(s) for s in range(60)])
 
-    # 10. flush timing: nothing before 60 s after the newest event; everything by 60 s + max_lateness; several windows
-    # pending at once come out in order; nothing twice; a fresh stream after a flush starts clean; tick() without an
-    # argument reads the injected clock
     def flush_case(n_events, late):
         def f():
             now = [BASE]
@@ -270,7 +255,6 @@ def main():
     cat("flush_timing", [flush_case(n, l) for n in (1, 3, 16, 20, 40) for l in (LATE, 0.0)]
         + [flush_resume, flush_fresh])
 
-    # 11. two instances interleaved do not share state; events come back as the same dicts, extra keys intact
     def two_instances():
         now = [BASE]
         a = W(max_lateness=LATE, clock=lambda: now[0])
@@ -299,7 +283,6 @@ def main():
         return len(flat) == 5 and all(a == b for a, b in zip(flat, evs))
     cat("isolation_and_passthrough", [two_instances, passthrough])
 
-    # 12. scale: 200k jittered events over a day, and 30k events inside one second
     def big(n, spread, seed):
         def f():
             rng = random.Random(seed)
@@ -312,8 +295,6 @@ def main():
         return f
     cat("scale", [big(200_000, 86_400, 1), big(30_000, 1.0, 2)], limit=60)
 
-    # Reported, not scored: which flush rule the implementation follows, and the case where the two readings differ
-    # (events at 0, 2, 5; tick at 65.5; then an event with ts 58 arrives 8 s late: canon puts it in the first window).
     def probe():
         now = [BASE]
         w = W(max_lateness=LATE, clock=lambda: now[0])

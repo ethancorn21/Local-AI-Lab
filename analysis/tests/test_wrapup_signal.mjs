@@ -1,10 +1,3 @@
-// node --experimental-strip-types test_wrapup_signal.mjs [EXT_DIR] : the wrapup extension's driver signal, no model.
-// The real wrapup.ts is loaded against a mock Pi API. Checked: in a prep session (WRAPUP_PREP_FILE) the driver's
-// .agent/wrapup-now steers the running agent once, into its notes file (not the task's hand-over); afterwards only
-// notes/task files and git are allowed; the session is ended DRIVER_TURNS turns later; without WRAPUP_PREP_FILE the
-// signal is ignored. In a build session .agent/handover-now (a faster agent takes the task over) steers the agent into
-// the task's hand-over the same way; a prep session ignores it. Each case runs in its own process (the extension reads
-// its env at load time).
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,13 +8,13 @@ const here = dirname(fileURLToPath(import.meta.url));
 const ext = process.env.EXT ?? resolve(process.argv[2] ?? join(here, "../../harness/pi-extensions"), "wrapup.ts");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-if (process.env.CASE) {   // child: one case
+if (process.env.CASE) {
 	const dir = mkdtempSync(join(tmpdir(), "wrapup-")); mkdirSync(join(dir, ".agent")); process.chdir(dir);
 	const on = {}, sent = [];
 	const pi = { on: (e, f) => { on[e] = f; }, sendUserMessage: (m) => sent.push(m) };
 	(await import(pathToFileURL(ext).href)).default(pi);
 	let aborted = 0;
-	if (process.env.CASE === "checkpoint") {   // context past the checkpoint, no notes file yet; then with one
+	if (process.env.CASE === "checkpoint") {
 		const ctxc = { getContextUsage: () => ({ tokens: 1000 }), abort: () => { aborted++; }, shutdown: () => {} };
 		const turn = { message: { content: [{ type: "toolCall" }] } };
 		const out = {};

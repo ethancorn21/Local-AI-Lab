@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# test_doorbell_off.sh [TOOLS_DIR] : with ~/.agent-kit/doorbell-off, ring-doorbell sends nothing (harness/tools).
-# The owner turned Telegram off on 2026-10-11 ("i dont check telegram"): ancient-works request 001 went out at 22:37
-# and sat 2.5 h unseen. Checked: an ask, a ping and an --info notice all exit 0 without opening the relay, and say
-# where the request is; without the file the relay is still used.
 set -u
 D=${1:-$(cd "$(dirname "$0")/../../harness/tools" && pwd)}
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

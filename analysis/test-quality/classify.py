@@ -20,9 +20,8 @@ for f in sorted(os.listdir(f"{ROOT}/tests")):
         continue
     src = open(f"{ROOT}/tests/{f}").read()
     tree = ast.parse(src)
-    # module-level helpers: name -> source, so a test that calls a helper inherits the helper's kind
     helpers = {n.name: ast.get_source_segment(src, n) or "" for n in tree.body if isinstance(n, ast.FunctionDef) and not n.name.startswith("test_")}
-    fixtures = helpers  # fixtures are module functions too
+    fixtures = helpers
     c = collections.Counter()
     for n in ast.walk(tree):
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test_"):

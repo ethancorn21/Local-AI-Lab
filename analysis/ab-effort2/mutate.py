@@ -46,7 +46,7 @@ def apply(kind, node, i):
     elif kind == "bool":
         node.op = ast.Or() if isinstance(node.op, ast.And) else ast.And()
     elif kind == "not":
-        node.operand = ast.UnaryOp(op=ast.Not(), operand=node.operand)   # not x -> not (not x): the condition flips, any type
+        node.operand = ast.UnaryOp(op=ast.Not(), operand=node.operand)
     elif kind == "const_bool":
         node.value = not node.value
     elif kind == "const_int":

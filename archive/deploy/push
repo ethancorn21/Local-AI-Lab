@@ -1,17 +1,11 @@
 #!/usr/bin/env bash
-# archive/deploy/push [setup|code]: install the lab archive from this checkout. Run from the Mac.
-#   code   (default) the three programs only
-#   setup  once: the AI box's archive account, directories, config and timers; the VM's key, ssh config, project
-#          list and timer; then the code. Needs AIBOX_ADDR and VM_ADDR (kept out of this public repo).
-# Hosts are ssh aliases with sudo: AIBOX (default aibox), VM (default harnessvm). Accounts: ARCHIVE_USER (labarchive)
-# on the AI box, AGENT_USER (agent) on the VM. Re-running setup changes nothing that is already in place.
 set -euo pipefail
 AIBOX=${AIBOX:-aibox} VM=${VM:-harnessvm} AU=${ARCHIVE_USER:-labarchive} GU=${AGENT_USER:-agent}
 D=$(cd "$(dirname "$0")/.." && pwd)
 what=${1:-code}
 unit() { sed -n "/^# ---- $1: \/etc\/systemd\/system\/$2\$/,/^# ----/p" "$D/deploy/units.example" | sed '1d;/^# ----/d' \
          | sed "s/<agent-user>/$GU/;s/<archive-user>/$AU/"; }
-put() { ssh "$1" "sudo tee '$2' >/dev/null && sudo chmod $3 '$2'"; }   # put <host> <path> <mode> < content
+put() { ssh "$1" "sudo tee '$2' >/dev/null && sudo chmod $3 '$2'"; }
 
 if [ "$what" = setup ]; then
   : "${AIBOX_ADDR:?AIBOX_ADDR (the AI box's address as the VM reaches it)}" "${VM_ADDR:?VM_ADDR (the VM's address as the AI box sees it)}"
@@ -24,7 +18,6 @@ if [ "$what" = setup ]; then
   for u in lab-archive@.service lab-archive-sample.timer lab-archive-nightly.timer; do
     unit "AI box" "$u" | put "$AIBOX" "/etc/systemd/system/$u" 0644
   done
-  # the VM's key: made on the VM by the agent user, allowed on the AI box to run the ingest only, from the VM only
   k=/home/$GU/.ssh/lab_archive_ed25519
   ssh "$VM" "sudo -u $GU test -f $k || sudo -u $GU ssh-keygen -q -t ed25519 -N '' -C lab-archive-send -f $k"
   pub=$(ssh "$VM" "sudo -u $GU cat $k.pub")

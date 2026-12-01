@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# test_task_audit_full_disk.sh [DRIVER_DIR] : a write that fails leaves task-audit's registry as it was. ancient-works
-# 2026-10-11: the disk filled, and both agents' .agent/tasks.json became empty files (who owns which acceptance boxes,
-# gone; every later call crashed). A full disk is a file-size limit here (ulimit -f 0: a write fails, as on ENOSPC).
 set -u
 D=${1:-$(cd "$(dirname "$0")/../../harness/driver" && pwd)}
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

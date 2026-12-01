@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# test_pitfalls_layout.sh DRIVER_DIR : the single-agent stub scenario (setup.sh) in a project with PITFALLS.md, the
-# memory layout where DECISIONS.md and PLAN.md are searched instead of read whole. The driver must: move a PITFALL
-# the agent wrote to DECISIONS.md into PITFALLS.md; give each session its task's own journal in PROGRESS.md, so the
-# session after a rejected done claim reads why; never send the "read DECISIONS.md to the end" nudge or log the 50 KB
-# warning for DECISIONS.md, even when it is big; record PITFALLS.md's size in the ledger.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); D=$(cd "$1" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -19,15 +14,13 @@ python3 -m http.server --bind 127.0.0.1 "$MS" --directory "$T/srv" > /dev/null 2
   bash "$HERE/setup.sh" "$P" > /dev/null 2>&1
   cd "$P"
   cp "$HERE/../../harness/template/PITFALLS.md" .
-  # a big entry that stays (its task has no file here): the old layout would nudge "read it to the end" and warn
   { echo; echo "## 2026-09-26 777 DECISION: other branch"; python3 -c 'print(("y" * 99 + "\n") * 600)'; } >> DECISIONS.md
   printf '\n## 2026-09-26 000 PITFALL: pip is blocked\nuse apt\n' >> DECISIONS.md
   git add -A && git commit -qm "pitfalls layout"
-  # the first agent session also writes a PITFALL to DECISIONS.md, the old habit
   sed -i '1a printf "\\n## 2026-09-27 001 PITFALL: the fake suite reads failing.txt\\nWhere: fake-test.sh\\nSymptom: tests fail\\n" >> DECISIONS.md' .stub/1.sh
   timeout 600 agent-loop "$P" > /dev/null 2>&1 )
 kill $SRV 2>/dev/null
-[ -n "${KEEP_PROJ:-}" ] && rm -rf "$KEEP_PROJ" && cp -a "$P" "$KEEP_PROJ"   # for memory-layout-check.py
+[ -n "${KEEP_PROJ:-}" ] && rm -rf "$KEEP_PROJ" && cp -a "$P" "$KEEP_PROJ"
 fail=0; ok() { echo "ok   $*"; }; bad() { echo "FAIL $*"; fail=1; }
 cd "$P"
 ! grep -q "PITFALL" DECISIONS.md && grep -q "^#### 2026-09-26 000 PITFALL: pip is blocked" PITFALLS.md \

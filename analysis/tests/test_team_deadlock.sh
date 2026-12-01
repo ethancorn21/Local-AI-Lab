@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# test_team_deadlock.sh [DRIVER_DIR] : deadlocks in team mode, the three rules against them, function by function.
-# frontpage 2026-10-07: 256 (agent c, the v3 row template) waited for 257 (agent a, its e2e test) and 257 for 256 - a
-# merge of either alone left main red - and each loop waited for the other's task to reach main; 257 was also set
-# blocked with no request to the human filed. All three agents sat idle for four hours. Checked:
-#   - the old picture: neither holder can take its own task (the deadlock reproduced)
-#   - Cycles: team-takeover cycles finds 256/257 and gives them to c (more of the cycle's files: less work moves); c
-#     asks for 257, a gives it with its work, c applies it; for c both are workable, for a nothing is; the prompt notes
-#   - dead statuses: blocked with no open (or answered) request anywhere in the team, or an unknown status, counts as
-#     in-progress; revive_task sets it in-progress (a task file without a Status line gets one), with the prompt's note
-#   - finished claims are released (all their tasks done here and in main), unfinished ones kept
-#   - Stall: the lead notices every running agent waiting TEAM_STALL_MIN with work left and no request open; tells the
-#     human once; not while a request is open, an agent works, or a loop's state is unknown; each agent then forces its
-#     own most important claim, one per stall, each task at most TEAM_STALL_FORCES times
-# Real git repo and worktrees; agents are this shell's functions run with different AGENT_IDs. Run on the VM.
 set -u
 D=${1:-$(cd "$(dirname "$0")/../../harness/driver" && pwd)}
 T=$(mktemp -d); trap 'kill $apid $cpid 2>/dev/null; rm -rf "$T"' EXIT
@@ -39,11 +25,11 @@ sleep 900 & apid=$!; sleep 900 & cpid=$!
 echo $apid > "$TM/loops/a.pid"; echo $cpid > "$TM/loops/c.pid"
 claim() { mkdir -p "$TM/claims/$2"; echo "$1 $([ "$1" = a ] && echo $apid || echo $cpid) $(date +%s) $P.$1/tasks/$3" > "$TM/claims/$2/owner"; }
 owner() { cut -d' ' -f1 "$TM/claims/$1/owner" 2>/dev/null; }
-fns() {  # the definition of one function of agent-loop (one line or a block)
+fns() {
   awk -v n="$1" '!p && $0 ~ "^"n"\\(\\) *\\{" { print; if ($0 ~ /; }[[:space:]]*(#.*)?$/) exit; p = 1; next } p { print } p && /^}/ { exit }' "$D/agent-loop"
 }
 LOOPFNS=$(for f in status_of task_id handover_of pending_subtasks workable next_task commit_leftovers ask_field asks_with dead_status revive_task; do fns $f; done)
-as() {  # as <agent> <commands> : in that agent's checkout, with its identity and the driver's helpers
+as() {
   ( cd "$P.$1" && export TEAM_DIR=$P AGENT_ID=$1 HOME TEAM_SPEED=4
     eval "$LOOPFNS"
     log() { echo "LOG $AGENT_ID $*" >> "$T/log"; }
@@ -59,10 +45,8 @@ commit_in a "257: blocked on the merge-order cycle"
 cd "$P.c"; echo "rows v3" > src/rows.html; commit_in c "256: template v3"
 cd "$P"
 
-# --- the deadlock as it was: neither holder can take its own task ---
 [ -z "$(as a next_task)" ] && [ -z "$(as c next_task)" ] && ok "before the cycle is known: a and c have nothing to take (the 2026-10-07 deadlock)" || bad "a: $(as a next_task), c: $(as c next_task)"
 
-# --- Cycles ---
 facts=$(as a team_cycle_facts)
 grep -qP '^256\t257 \tc\t1\t4\t3$' <<<"$facts" && grep -qP '^257\t256 \ta\t1\t4\t2$' <<<"$facts" && ok "facts: 256 (c, 3 files) waits for 257, 257 (a, as a's checkout has it) for 256" || bad "facts: $facts"
 cyc=$(as a 'team_cycles_sync; printf "%s" "$TEAM_CYCLES"')
@@ -97,7 +81,6 @@ grep -qP '^-\t300\t$' <<<"$(as a 'team_cycles_sync; printf "%s" "$TEAM_CYCLES"')
   && ok "a task that depends on itself: a cycle nobody holds, workable" || bad "self-dependency: $(as a 'team_cycles_sync; echo "$TEAM_CYCLES"')"
 git -C "$P" rm -q tasks/300-self.md; git -C "$P" commit -q -m "drop 300"; as a 'team_sync >/dev/null'
 
-# --- dead statuses ---
 cd "$P.a"; mkdir -p .agent/asks "$P.c/.agent/asks"
 printf 'Status: blocked\n# 270\nDepends on: none\nTouches: src/q.py\n' > tasks/270-q.md
 printf 'Status: waiting\n# 271\nDepends on: none\nTouches: src/r.py\n' > tasks/271-r.md
@@ -120,14 +103,12 @@ as a 'revive_task tasks/272-s.md > /dev/null'
 [ "$(head -2 "$P.a/tasks/272-s.md" | tr '\n' '|')" = "Status: in-progress|# 272: no status line|" ] && ok "revive: a task file without a Status line gets one, its title kept" || bad "272: $(head -2 "$P.a/tasks/272-s.md")"
 git -C "$P.a" rm -q tasks/270-q.md tasks/271-r.md tasks/272-s.md; commit_in a "drop dead status cases"
 
-# --- finished claims ---
 claim a 240 240-old.md
 as a team_release_finished; [ ! -d "$TM/claims/240" ] && [ -d "$TM/claims/233" ] && ok "a's claim on 240 (done here and in main) released; 233 kept" || bad "claims: $(ls "$TM/claims")"
 claim c 803 803-x.md; printf 'Status: done\n# 803\n' > "$P.c/tasks/803-x.md"; printf 'Status: open\n# 803a\n' > "$P.c/tasks/803a-y.md"
 as c team_release_finished; [ -d "$TM/claims/803" ] && ok "a claim with an unfinished subtask is kept" || bad "803 released"
 rm -rf "$TM/claims/803"; rm -f "$P.c/tasks/803-x.md" "$P.c/tasks/803a-y.md"
 
-# --- Stall ---
 now=$(date +%s); state() { echo "$2 $3" > "$TM/loops/$1.state"; }
 state a wait $((now - 1200)); state c wait $((now - 1000))
 as c team_stall_check; [ ! -f "$TM/stall" ] && ok "only the lead (a) judges a stall" || bad "c wrote a stall"

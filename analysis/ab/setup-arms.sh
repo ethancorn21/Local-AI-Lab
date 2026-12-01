@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# setup-arms.sh NAME:VARIANT ... : fresh copies of hollowdeep at the A/B start commit (right after the 025 split), one
-# per arm. VARIANT A = AGENTS-A.md (notes in PROGRESS.md), B = AGENTS-B.md (notes in the task file's ## Hand-over).
-# Tasks after 025 are removed; the live task-ownership registry is copied minus tasks that are not in the copy, so a
-# task the agent creates in the copy is registered as its own.
 set -euo pipefail
 START=876e157a74a370bc55f36bae1f0e88e46c68048e
 LIVE=$HOME/projects/hollowdeep

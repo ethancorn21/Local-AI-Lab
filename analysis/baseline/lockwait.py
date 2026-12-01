@@ -30,7 +30,6 @@ for ch in "abc":
                         cmds[c.get("id")] = str((c.get("arguments") or {}).get("command") or "")
             elif m.get("role") == "toolResult":
                 cmd = cmds.get(m.get("toolCallId"), "")
-                # direct runs only: the command itself starts pytest/npm test in the foreground
                 if not TEST.search(cmd) or "nohup" in cmd or re.search(r"&\s*($|\n|;)", cmd) or re.match(r"\s*(cd [^&]+&&\s*)?(tail|cat|grep|sleep|for |while )", cmd):
                     continue
                 direct += 1

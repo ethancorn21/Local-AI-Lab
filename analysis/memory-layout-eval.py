@@ -22,7 +22,7 @@ MEM = re.compile(r"(AGENTS|PROGRESS|PLAN|DECISIONS|CODEMAP|PITFALLS)\.md|tasks/|
 FILES = ("DECISIONS.md", "PLAN.md", "PITFALLS.md", "PROGRESS.md", "CODEMAP.md", "AGENTS.md")
 SEARCH = re.compile(r"\b(grep|rg|awk)\b|sed -n '/|contents:end")
 WORD = re.compile(r"[a-z0-9_.]{3,}")
-THRESH = float(os.environ.get("REDISCOVERY_OVERLAP", "0.12"))   # word overlap only shortlists: judge each pair
+THRESH = float(os.environ.get("REDISCOVERY_OVERLAP", "0.12"))
 STOP = set("the and for with that this not are was its but from has have when into only one two all any can".split())
 
 
@@ -126,8 +126,7 @@ def main():
                          f"{sum(s['search'][f] for s in ss) / max(1, len(ss)) / 1024:.0f}" for f in FILES[:3])
         print(f"{agent:12} {phase:6} {k:4} {n:>4} {med([s['orient'] for s in ss]):>7} {med([s['peak'] for s in ss]):>7} "
               f"{ho:>7.0%} {pr:>8.0%} {acc:>6}/{rej:<6} {err:>6.1f}   {reads}")
-    # possible re-discoveries: a PITFALL whose heading shares most of its words with an earlier one
-    first = {}   # the worktrees share history: each fact once, at its earliest date
+    first = {}
     for p in projs:
         for d, w, k in pitfall_heads(p):
             if k not in first or d < first[k][0]:

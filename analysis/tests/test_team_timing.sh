@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-# test_team_timing.sh DRIVER_DIR : the test gate and the timing watch (2026-10-08), end to end. Run on the VM (~4 min).
-# DRIVER_DIR holds the driver files and pylib/ (default: the repo's harness/driver next to this file).
-# Scenario 1 (tg): two stub agents build a pytest project with an ordinary test and a timing test (tests/test_perf.py,
-#   slow on purpose, failing while src/slow.txt exists). Task 002 adds src/slow.txt. Expected:
-#   - the driver's test runs never include the timing test, and there is about one per merged task (was three);
-#   - a baseline is read from the recorded result of the code, not run again;
-#   - after 002 is merged the timing test runs in the background, first unlocked, then alone; an agent session starts
-#     while it runs (nobody waits for it); task 998 is written into main once, naming the test and 002;
-#   - the next agent to finish a task takes 998 (Priority: first); its fix (STUB_ON_998) goes into main, the timing
-#     run after that passes, 998 stays done; every task done, the goal check, both loops stop.
-# Scenario 2 (tw): timing-watch run directly on a team folder: load noise (fails unlocked, passes alone) opens nothing;
-#   an alone run that cannot get the VM to itself is "busy" (no task, tried again); a real failure opens 998 once, a
-#   second failure while 998 is open writes nothing; code already tested is not run
-#   again; a watch started while another runs leaves the "again" marker and exits. Plus the pytest plugin: an ordinary
-#   run leaves the timing test out and says so, naming the file runs it.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 DRIVER=${1:-$HERE/../../harness/driver}
@@ -29,7 +14,7 @@ sudo cp -r /home/agent/.agent-kit/template "$H/.agent-kit/" && sudo chown -R "$(
 printf '[user]\n\tname = t\n\temail = t@t\n' > "$H/.gitconfig"
 : > "$H/.agent-kit/agents/a.env"; : > "$H/.agent-kit/agents/b.env"
 FX=$T/fixtures; mkdir -p "$FX"
-task() {  # task <file> <depends> <touches> [extra line]
+task() {
   printf 'Status: open\n# %s\n\nDepends on: %s\nTouches: %s\n%s\n## Acceptance criteria\n- [ ] done\n' "${1%.md}" "$2" "$3" "${4:-}" > "$FX/$1"
 }
 RUNLOG=$T/runs.log; : > "$RUNLOG"
@@ -42,7 +27,7 @@ python3 -m http.server --bind 127.0.0.1 "$MS" --directory "$T/srv" > /dev/null 2
 export LLM_URL=http://127.0.0.1:$MS
 fail=0; ok() { echo "ok   $*"; }; bad() { echo "FAIL $*"; fail=1; }
 
-pytests() {  # pytests <dir> : the test files of the scenarios
+pytests() {
   mkdir -p "$1/tests"
   cat > "$1/tests/conftest.py" <<'EOF'
 import os, time
@@ -79,7 +64,6 @@ def test_page_fast():
 EOF
 }
 
-# --- scenario 1 ---
 task 001-a.md none "src/a/"
 task 002-slow.md none "src/slow.txt"
 task 003-c.md "002" "src/c/"
@@ -96,7 +80,7 @@ done
 agent-team status tg | sed 's/^/     /'
 [ -f "$P/.agent/team/STOP" ] && ok "tg: goal check ran and wrote STOP" || bad "tg: no STOP"
 if pgrep -u "$(id -u)" -f "agent-loop $P" > /dev/null; then bad "tg: loops still running"; agent-team stop tg --now > /dev/null; else ok "tg: both loops stopped"; fi
-sleep 2   # a last timing run may still be finishing
+sleep 2
 nd=$(for f in "$P"/tasks/[0-9]*.md; do head -1 "$f"; done | grep -vc 'Status: done')
 [ "$nd" -eq 0 ] && ok "tg: every task done in main ($(ls "$P"/tasks/[0-9]*.md | wc -l) tasks)" || bad "tg: $nd task(s) not done in main"
 echo "     runs:"; sed 's/^/       /' "$RUNLOG"
@@ -145,7 +129,6 @@ sys.exit(1 if bad else 0)
 PY
 agent-team stop tg --now > /dev/null 2>&1
 
-# --- scenario 2 ---
 W=$PR/tw; mkdir -p "$W/src" "$W/.agent/team"; : > "$W/.agent/team/events.jsonl"
 git -C "$W" init -q -b main; printf '.agent/\n' > "$W/.gitignore"; pytests "$W"; echo x > "$W/src/app.txt"
 printf '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n' > "$W/pyproject.toml"

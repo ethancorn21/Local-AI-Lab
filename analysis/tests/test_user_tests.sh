@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# test_user_tests.sh DRIVER_DIR : USER_TESTS, the rule that tests use the product the way the human does (2026-10-08),
-# end to end with the scripted single-agent stub (stubpi), no model, about a minute. Run on the VM.
-# The project's settings file sets USER_TESTS=playwright. Sessions:
-#   1 (001) adds tests/test_api.py, which calls the code               -> rejected, the reason names the file
-#   2 (001) moves it into tests/test_e2e_api.py (drives a browser) and adds a timing test tests/test_perf_api.py
-#                                                                       -> accepted (timing tests are exempt)
-#   3 (002) adds a test to the old tests/test_old.py (no browser)      -> rejected
-#   4 (002) only edits one old test and deletes another                -> accepted
-# Then the same project without the settings file: nothing is checked (projects that do not set it are unchanged).
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 DRIVER=${1:-$HERE/../../harness/driver}
@@ -17,7 +8,7 @@ MS=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); prin
 mkdir -p "$T/srv/v1"; echo '{"data":[{"id":"stub"}]}' > "$T/srv/v1/models"
 python3 -m http.server --bind 127.0.0.1 "$MS" --directory "$T/srv" > /dev/null 2>&1 & SRV=$!
 run() { ( run_ "$@" ); }
-run_() {  # run_ <name> <with settings: 1|0>
+run_() {
   local H=$T/$1/home P=$T/$1/ut
   export HOME=$H PATH="$H/.npm-global/bin:$H/bin:/usr/local/bin:/usr/bin:/bin"
   mkdir -p "$H/bin" "$H/.npm-global/bin" "$H/.agent-kit/projects"

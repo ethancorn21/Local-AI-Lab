@@ -32,7 +32,6 @@ def main():
         out["error"] = repr(e)
         print(json.dumps(out))
         return
-    # 1. equivalence
     ok = 0
     fails = []
     for seed in range(300):
@@ -61,7 +60,6 @@ def main():
                 fails.append(f"{seed}: {traceback.format_exc(limit=1).splitlines()[-1]}")
     out["equivalence"] = f"{ok}/300"
     out["equivalence_fail_seeds"] = fails
-    # 2. flush
     try:
         now = [0.0]
         w = Windower(max_lateness=10.0, clock=lambda: now[0])
@@ -70,11 +68,10 @@ def main():
             now[0] = ts
             w.feed(ev(ts, i))
         early = w.tick(5.0 + 59.9)
-        at = w.tick(5.0 + 60.5)     # the spec leaves exactly 60 s open (">= 60" and "> 60" both fit it)
+        at = w.tick(5.0 + 60.5)
         out["flush"] = fresh == [] and early == [] and ids(at) == [["e0", "e1", "e2"]]
     except Exception as e:
         out["flush"] = f"error: {e!r}"
-    # 3. late drop
     try:
         now = [0.0]
         w = Windower(max_lateness=10.0, clock=lambda: now[0])

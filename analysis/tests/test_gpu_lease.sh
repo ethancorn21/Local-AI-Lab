@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# test_gpu_lease.sh DRIVER_DIR : one project per GPU (agent-loop take_gpu), real loops with stub pi, no model
-# (about 1.5 minutes). GPUs are stood in for by two stub model servers (two LLM_URLs).
-# 1 takeover: A works on GPU 1 (20 s sessions); B starts on GPU 1 -> A is paused, finishes its running session (its
-#   work is committed, not killed), exits; B's first session starts only after that.
-# 2 other GPU: C on GPU 2 runs the whole time, never paused, never mentioned.
-# 3 stale lease: a lease left by a dead pid on GPU 2 does not hold C up and is removed.
-# Agents of one team sharing a GPU are covered by test_team.sh (both stub agents use one model server).
 set -u
 D=$(cd "${1:-$HOME/bin}" && pwd); HERE=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d); trap 'kill $S1 $S2 2>/dev/null; pkill -f "agent-loop $T/" 2>/dev/null; rm -rf "$T"' EXIT
@@ -19,7 +12,7 @@ for f in agent-loop task-audit codemap-gen decisions-archive pitfalls-sync; do [
 cp "$HERE/stubpi" "$H/.npm-global/bin/pi"; chmod +x "$H/bin/"* "$H/.npm-global/bin/pi"
 printf '[user]\n\tname = t\n\temail = t@t\n' > "$H/.gitconfig"
 
-proj() {  # proj <name> <tasks> : every session sleeps 20 s, records its start, finishes its task
+proj() {
   local P=$T/$1 i; mkdir -p "$P"/{tasks,.stub,.agent}; cd "$P"; git init -q; git config user.email t@t; git config user.name t
   printf '.agent/\n.stub/\n' > .gitignore; printf '# rules\n' > AGENTS.md; printf '# P\n' > PROGRESS.md; printf '# D\n' > DECISIONS.md
   for i in $(seq 1 "$2"); do
@@ -28,7 +21,7 @@ proj() {  # proj <name> <tasks> : every session sleeps 20 s, records its start, 
   done
   git add -A; git commit -qm init
 }
-run() {  # run <name> <port>
+run() {
   ( export HOME=$H PATH="$H/.npm-global/bin:$H/bin:/usr/local/bin:/usr/bin:/bin" TEST_CMD=true LLM_URL=http://127.0.0.1:$2
     cd "$T/$1" && timeout 200 agent-loop "$T/$1" > "$T/$1.out" 2>&1 ) &
 }

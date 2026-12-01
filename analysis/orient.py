@@ -33,7 +33,7 @@ for n in range(first, last + 1):
                 elif TEST.search(cmd): c["tests"] += chars
                 else: c["other_bash"] += chars
     if not done: continue
-    for k in ("memory", "source", "tests", "other_bash"): agg[k].append(c[k] // 4)   # ~4 chars per token
+    for k in ("memory", "source", "tests", "other_bash"): agg[k].append(c[k] // 4)
     agg["model_output"].append(c["model_output"]); agg["ctx_at_first_edit"].append(ctx); agg["first_prompt"].append(first_ctx or 0)
 print("median tokens before the first code edit, by source (sessions with a code edit: %d)" % len(agg["memory"]))
 for k, v in agg.items():

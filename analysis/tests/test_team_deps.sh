@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# test_team_deps.sh [DRIVER_DIR] : a subtask's dependency on its own parent is void (frontpage 2026-10-03: 221a
-# "Depends on: 221" while 221 was split and waited for its subtasks - both agents idle), and only another agent's
-# claim makes an idle agent wait: with nothing but its own blocked claims it goes on to the deadlock path.
 set -u
 D=${1:-$HOME/bin}
 T=$(mktemp -d); trap 'kill $bpid 2>/dev/null; rm -rf "$T"' EXIT

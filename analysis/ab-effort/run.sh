@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# run.sh : thinking-effort A/B on type1-triage task 004, arms interleaved so drift over the evening hits both.
-# X = xhigh (production), M = medium. The live loop must be paused (clean timing: one agent on the GPU).
-# Each arm stops when 004 is verified done (no later tasks, no goal check) or after 4 sessions.
 set -u
 cd "$HOME/ab-effort" || exit 1
 bash setup.sh X1 M1 X2 M2 X3 M3

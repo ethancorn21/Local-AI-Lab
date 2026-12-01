@@ -43,7 +43,7 @@ S = tempfile.mkdtemp(prefix="labdash-e2e-")
 P = f"{S}/projects"
 MAIN, WT, WT_B, SECRET = f"{P}/demo", f"{P}/demo.a", f"{P}/demo.b", f"{P}/secret"
 FAILS = []
-CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f‪-‮⁦-⁩]")   # as in labdash-ship
+CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f‪-‮⁦-⁩]")
 
 
 def check(name, ok, detail=""):
@@ -61,8 +61,6 @@ def write(path, text, mode="w"):
 def stamp():
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
-
-# ------------------------------------------------------------------------------------------------ the fake projects
 
 TASK_002 = """Status: in-progress
 # 002: Feed rows
@@ -83,7 +81,6 @@ for d in (MAIN, WT, WT_B, SECRET):
 write(f"{MAIN}/.agent/team-main", "")
 write(f"{MAIN}/tasks/001-scaffold.md", "Status: done\n# 001: Scaffold\n")
 write(f"{MAIN}/tasks/002-feed-rows.md", TASK_002.replace("[x]", "[ ]"))
-# a Goal longer than 4000 bytes above the Depends on line (frontpage 238), and a part a split named but never wrote (009)
 write(f"{MAIN}/tasks/003-theme-page.md", "Status: open\n# 003: Theme page\n\n## Goal\n" + "Pick a background. " * 260 + "\n\nDepends on: 002, 009\n")
 write(f"{MAIN}/tasks/004-docs.md", "Status: open\n# 004: Docs\n")
 write(f"{MAIN}/tasks/prep/002.md", "Prep: the feed module already has a row template.\n")
@@ -100,7 +97,6 @@ write(f"{SECRET}/.agent/sessions/iter-0001.jsonl", json.dumps({"type": "message_
                                                                {"type": "text_delta", "delta": "SECRET-MARKER"}}) + "\n")
 write(f"{SECRET}/.agent/loop.log", f"{stamp()} iteration 1: tasks/001-x.md (harness 0)\n")
 write(f"{S}/hidden", "# one per line\nsecret\n")
-# Lab v2: the lead leads demo, agent a has a job; a row about the hidden project must never leave the VM
 write(f"{S}/lead/demo.lock", f"claude {int(time.time())}\n")
 write(f"{S}/lead/secret.lock", f"claude {int(time.time())}\n")
 write(f"{WT}/.agent/job", "tasks/002-feed-rows.md\n")
@@ -121,8 +117,6 @@ def ev_line(o):
     return (json.dumps(o) + "\n").encode()
 
 
-# Agent b: no loop running (on the console because its session is recent). Its session holds what once took every
-# agent off the console: a pytest summary with failures and no "passed", and a line the shipper cannot read.
 def tool_pair(i, name, args, text):
     return [ev_line({"type": "tool_execution_start", "toolCallId": f"t{i}", "toolName": name, "args": args}),
             ev_line({"type": "tool_execution_end", "toolCallId": f"t{i}", "toolName": name, "isError": False,
@@ -142,7 +136,6 @@ SESS_B = b"".join(
        ev_line({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "after the bad line"}}),
        ev_line({"type": "message_update", "assistantMessageEvent": {"type": "text_end"}})])
 write(f"{WT_B}/.agent/sessions/iter-0001.jsonl", SESS_B.decode())
-# b's session is a finished one from an hour ago: the timeline gets it from the history (loop.log, iterations.jsonl)
 T_B = time.time() - 3600
 stamp_b = lambda dt: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(T_B + dt))
 write(f"{WT_B}/.agent/loop.log", f"{stamp_b(0)} iteration 1: tasks/002-feed-rows.md (harness abc)\n"
@@ -176,11 +169,9 @@ def expected(lines):
             think.append(d.get("delta", ""))
         elif d.get("type") == "text_delta":
             say.append(d.get("delta", ""))
-    squash = lambda parts: "".join(CTRL.sub("", "".join(parts)).split())   # the shipper drops control characters
+    squash = lambda parts: "".join(CTRL.sub("", "".join(parts)).split())
     return tools, squash(think), squash(say)
 
-
-# ------------------------------------------------------------------------------------------------ server, stream, link
 
 def free_port():
     s = socket.socket()
@@ -262,12 +253,11 @@ ship = subprocess.Popen([PY, SHIP, "--stdio"], env=env, stdin=subprocess.PIPE, s
 ingest = subprocess.Popen([PY, INGEST], env=env, stdin=ship.stdout, stdout=ship.stdin)
 
 try:
-    # ---- the first session, streamed in pieces
     check("feed connects", wait_for(lambda: state()["feed"]["connected"]))
     chunks = 12
     for i in range(chunks):
         part = b"".join(FED[i * len(FED) // chunks:(i + 1) * len(FED) // chunks])
-        half = len(part) // 2   # a line split mid-write, as big writes land
+        half = len(part) // 2
         sess1.write(part[:half])
         time.sleep(0.15)
         sess1.write(part[half:])
@@ -333,7 +323,6 @@ try:
           open(f"{S}/ship.log").read()[-400:])
     check("main checkout is not a channel", "demo" not in state()["channels"])
 
-    # ---- the timeline
     fl = wait_for(lambda: (lambda f: f if all(f.get(n, {}).get("done") for n in ("demo.a", "demo.b")) else None)(state()["flow"]), 30) or state()["flow"]
     want_changes = sum(1 for raw in FED if b'"tool_execution_end"' in raw and (lambda e: e.get("toolName") in ("edit", "write") and not e.get("isError"))(json.loads(raw)))
     na = sorted((n for n in fl.get("demo.a", {}).get("nodes", []) if n["kind"] in ("Edit", "Write")), key=lambda n: int(n["id"].split(":e")[1]))
@@ -367,14 +356,12 @@ try:
           and not any(r["project"] == "secret" for r in ld["journal"]) and not any(b"SECRET-LEAD" in r for r in RAW))
     write(f"{S}/state.json", json.dumps(state()))
 
-    # ---- the next session
     write(f"{WT}/.agent/loop.log", f"{stamp()} iteration 2: tasks/002-feed-rows.md (harness abc)\n", "a")
     write(f"{WT}/.agent/sessions/iter-0002.jsonl", b"".join(SESS[:300]).decode(errors="replace"))
     c2 = wait_for(lambda: (lambda c: c if c["meta"].get("session") == 2 and any(e["id"] == "2-0" for e in c["events"]) else None)(state()["channels"]["demo.a"]))
     check("second session: divider and meta", bool(c2))
     check("both sessions kept", c2 and c2["events"][0]["id"] == "1-0")
 
-    # ---- the operator's side
     st, _, body = post("/api/message", {"ch": "demo.a", "text": "please check the timezone"})
     mid = json.loads(body).get("id") if st == 202 else None
     check("message accepted", st == 202 and mid, (st, body))
@@ -402,7 +389,6 @@ try:
     check("resync replays the channel", wait_for(lambda: len(msgs(type="reset", ch="demo.a")) > resets
                                                  and len(state()["channels"]["demo.a"]["events"]) >= min(n_before, 3)))
 
-    # ---- the server's own guards
     st, hd, body = http("GET", "/")
     check("page served with its CSP", st == 200 and "script-src 'self'" in hd.get("Content-Security-Policy", "") and b"/app.js" in body)
     check("other Host refused", http("GET", "/", headers={"Host": "evil.example:80"})[0] == 421)
@@ -411,13 +397,11 @@ try:
     check("cross-site POST refused", post("/api/resync", {}, Origin="http://evil.example")[0] == 403)
     check("oversized POST refused", post("/api/message", b"x" * 100000)[0] == 413)
 
-    # ---- the VM link drops
     ingest.kill()
     check("dropped link shown", wait_for(lambda: state()["feed"]["connected"] is False))
     check("commands refused while down", post("/api/message", {"ch": "demo.a", "text": "hi"})[0] == 503)
     check("streams kept while down", "demo.a" in state()["channels"])
 
-    # ---- the shipper comes back (a restart): panes stay put, a loop that stopped meanwhile leaves
     ship.kill()
     ship.wait()
     old = time.time() - 7 * 3600
@@ -447,7 +431,6 @@ try:
     check("ingest exits cleanly when the server goes away", rc == 0 and "Fatal" not in open(f"{S}/ingest2.log").read(),
           (rc, open(f"{S}/ingest2.log").read()[-300:]))
 
-    # ---- the page
     try:
         r = subprocess.run(["node", f"{HERE}/render.cjs", f"{DASH}/web", f"{S}/state.json"], capture_output=True, text=True, timeout=120)
         out = r.stdout.strip().splitlines()

@@ -1,5 +1,4 @@
 #!/bin/bash
-# 29-min watch: loop problems/task changes/malformed-call markers + AI box temps. One stdout line = one event.
 L=/home/agent/projects/hollowdeep/.agent/loop.log; F=/var/log/hwtemps.csv
 ln=$(ssh -n -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 harnessvm "sudo wc -l $L" 2>/dev/null | cut -d' ' -f1)
 tn=$(ssh -n -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 aibox "wc -l < $F" 2>/dev/null)
@@ -13,7 +12,6 @@ while [ $(( $(date +%s) - t0 )) -lt ${DUR:-1500} ]; do
   t=$(grep -oE 'iteration [0-9]+: tasks/[0-9]+' <<<"$out" | tail -1 | grep -oE '[0-9]+$')
   [ -n "$t" ] && [ -n "$lasttask" ] && [ "$t" != "$lasttask" ] && echo "loop moved to task $t"
   [ -n "$t" ] && lasttask=$t
-  # down for two checks in a row (a deliberate pause-and-restart takes under a minute); re-armed once it runs again
   run=$(awk '/^RUN /{print $2}' <<<"$out")
   if [ "$run" = 0 ]; then down=$(( ${down:-0} + 1 )); [ "$down" -eq 2 ] && [ $stopped = 0 ] && { echo "LOOP NOT RUNNING (2+ min): $(grep -vE '^(N|RUN|MK|WEB) ' <<<"$out" | tail -1 | cut -c1-120)"; stopped=1; }
   else down=0; stopped=0; fi
@@ -27,6 +25,5 @@ while [ $(( $(date +%s) - t0 )) -lt ${DUR:-1500} ]; do
   set -- $lo; [ "$1" -gt 0 ] && [ "$1" -lt "$minc" ] && minc=$1; [ "$2" -gt 0 ] && [ "$2" -lt "$ming" ] && ming=$2
   if { [ "$c" -ge 88 ] || [ "$g" -ge 84 ]; } && [ $hot = 0 ]; then echo "HOT: CPU core ${c}C GPU ${g}C"; hot=1; fi
 done
-# exceptions only: the window summary is printed only when temps ran warm or could not be read
 if [ "$maxc" -eq 0 ]; then echo "watch window: no temperature samples read"
 elif [ "$maxc" -ge 85 ] || [ "$maxg" -ge 82 ]; then echo "watch window temps ran warm: CPU hottest core ${minc}-${maxc}C, GPU ${ming}-${maxg}C"; fi

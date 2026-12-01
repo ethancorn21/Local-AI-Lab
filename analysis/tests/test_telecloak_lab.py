@@ -67,7 +67,7 @@ def relay(tmp_path, monkeypatch, capsys):
 
     class R:
         mod, fake, dir = db, tg, tmp_path
-        human = Channel(load_psk(psk), HUMAN, BOT)       # the human's telecloak app
+        human = Channel(load_psk(psk), HUMAN, BOT)
 
         @staticmethod
         def set_key():
@@ -98,7 +98,6 @@ def test_no_key_only_fixed_plain_ping_leaves(relay):
     rc, out = send(relay, {"kind": "ask", "project": "p1", "ask": "001", "text": "secret request text"})
     assert rc == 0 and "rang" in out
     assert relay.fake.sent == ["help i need your attention"]
-    # fetch runs without a key (plain replies need none), but an encrypted message cannot be opened
     rc, out = relay.run("fetch")
     assert rc == 0 and out.strip() == ""
     relay.fake.from_user(relay.human.seal({"kind": "command", "command": "status"}).parts[0])
@@ -149,7 +148,7 @@ def test_answer_fetched_until_acked(relay):
     m = lines[0]
     assert (m["kind"], m["project"], m["ask"], m["text"], m["id"]) == ("answer", "p1", "001", "done, drive attached",
                                                                        sealed.msg_id)
-    assert json.loads(relay.run("fetch")[1].splitlines()[0])["id"] == sealed.msg_id   # still queued
+    assert json.loads(relay.run("fetch")[1].splitlines()[0])["id"] == sealed.msg_id
     assert "acked 1" in relay.run(f"ack {sealed.msg_id} ../../etc/passwd")[1]
     assert relay.run("fetch")[1].strip() == ""
 
@@ -160,25 +159,20 @@ def test_replay_reflection_stranger_plaintext_and_stale_rejected(relay):
     relay.fake.from_user(good.parts[0])
     relay.run("fetch")
     n_sent = len(relay.fake.sent)
-    # replay: Telegram delivers the same ciphertext again
     relay.fake.from_user(good.parts[0])
     out = relay.run("fetch")[1]
-    assert out.count("{") == 1                              # only the original, still unacked
-    assert "replay" in relay.read_sent()["text"]            # the human is told (encrypted)
+    assert out.count("{") == 1
+    assert "replay" in relay.read_sent()["text"]
     relay.run(f"ack {good.msg_id}")
-    # reflection: the bot's own message bounced back as if from the human
     send(relay, {"kind": "info", "text": "hello"})
     relay.fake.from_user(relay.fake.sent[-1])
     assert relay.run("fetch")[1].count("{") == 0
-    # a stranger with a valid-looking message: ignored, and no notice goes to them or the human
     before = len(relay.fake.sent)
     relay.fake.from_user(relay.human.seal({"kind": "command", "command": "status"}).parts[0], uid=STRANGER)
     assert relay.run("fetch")[1].count("{") == 0 and len(relay.fake.sent) == before
-    # unencrypted text from the human, no plain request waiting: not acted on, human told in plain text (phone)
     relay.fake.from_user("/stop hollowdeep")
     assert relay.run("fetch")[1].count("{") == 0
     assert relay.fake.sent[-1].startswith("The lab ignored a message from you: not encrypted, and no plain requests")
-    # a day-old message (e.g. held back and delivered late)
     relay.fake.from_user(relay.human.seal({"kind": "command", "command": "status"}, now=time.time() - 90000).parts[0])
     assert relay.run("fetch")[1].count("{") == 0
     assert n_sent < len(relay.fake.sent)
@@ -186,7 +180,7 @@ def test_replay_reflection_stranger_plaintext_and_stale_rejected(relay):
 
 @pytest.mark.parametrize("body", [
     {"kind": "command", "command": "rm"},
-    {"kind": "command", "command": "start"},                      # start needs a project
+    {"kind": "command", "command": "start"},
     {"kind": "answer", "project": "p1", "ask": "1; rm", "text": "x"},
     {"kind": "message", "project": "../etc", "text": "x"},
     {"kind": "message", "project": "p1", "text": "   "},
@@ -208,8 +202,6 @@ def test_split_inbound_across_fetches(relay):
     out = relay.run("fetch")[1]
     assert json.loads(out.splitlines()[0])["text"] == "y" * 6000
 
-
-# ---- harness VM side --------------------------------------------------------------------------------------------------
 
 @pytest.fixture
 def vm(tmp_path, monkeypatch):
@@ -298,8 +290,6 @@ def test_ring_doorbell_sends_open_asks_and_ask_text(tmp_path):
     assert subprocess.run([tool, "--ask", "x; id"], cwd=p, env=env, capture_output=True).returncode == 2
 
 
-# ---- plain projects (not marked confidential) ---------------------------------------------------------------------
-
 def fetched(relay):
     rc, out = relay.run("fetch")
     return [json.loads(l) for l in out.splitlines() if l.startswith("{")]
@@ -317,7 +307,7 @@ def test_plain_ask_is_readable_and_a_reply_answers_it(relay, key):
     relay.fake.from_user("attached as /dev/sdb", reply_to=len(relay.fake.sent))
     (m,) = fetched(relay)
     assert (m["kind"], m["project"], m["ask"], m["text"]) == ("answer", "p1", "001", "attached as /dev/sdb")
-    assert len(fetched(relay)) == 1                        # queued until acked, like any message
+    assert len(fetched(relay)) == 1
     assert "acked 1" in relay.run(f"ack {m['id']}")[1] and fetched(relay) == []
 
 
@@ -331,12 +321,12 @@ def test_plain_reply_to_a_notice_is_a_message_never_a_command(relay):
 
 def test_plain_reply_rejected_unless_to_a_plain_message_from_the_human_and_fresh(relay):
     relay.set_key()
-    send(relay, {"kind": "ask", "project": "p2", "ask": "003", "text": "sealed request"})      # confidential: sealed
+    send(relay, {"kind": "ask", "project": "p2", "ask": "003", "text": "sealed request"})
     sealed_id = len(relay.fake.sent)
     send(relay, {"kind": "ask", "project": "p1", "ask": "004", "text": "plain request", "plain": True})
     plain_id = len(relay.fake.sent)
-    relay.fake.from_user("answer to a sealed one", reply_to=sealed_id)          # a confidential project's message
-    relay.fake.from_user("from a stranger", uid=STRANGER, reply_to=plain_id)    # not the human
+    relay.fake.from_user("answer to a sealed one", reply_to=sealed_id)
+    relay.fake.from_user("from a stranger", uid=STRANGER, reply_to=plain_id)
     relay.fake.from_user("in a group", chat_type="group", reply_to=plain_id)
     relay.fake.from_user("held back", reply_to=plain_id, date=time.time() - 90000)
     relay.fake.from_user("held back, no reply", date=time.time() - 90000)
@@ -349,17 +339,17 @@ def test_plain_reply_replayed_is_taken_once(relay):
     relay.fake.from_user("yes", reply_to=len(relay.fake.sent))
     (m,) = fetched(relay)
     relay.run(f"ack {m['id']}")
-    relay.fake.updates.append(relay.fake.updates[-1] | {"update_id": relay.fake.next_id + 1})   # delivered again
+    relay.fake.updates.append(relay.fake.updates[-1] | {"update_id": relay.fake.next_id + 1})
     relay.fake.next_id += 1
     assert fetched(relay) == []
 
 
 def test_plain_needs_a_project_and_long_text_is_split(relay):
     send(relay, {"kind": "info", "text": "no project", "plain": True})
-    assert relay.fake.sent[-1] == "help i need your attention"                  # no key, no project: fixed ping
+    assert relay.fake.sent[-1] == "help i need your attention"
     send(relay, {"kind": "ask", "project": "p1", "ask": "006", "text": "z" * 7990, "plain": True})
     assert len(relay.fake.sent) == 4 and all(len(t) <= 4000 for t in relay.fake.sent[1:])
-    relay.fake.from_user("ok", reply_to=3)                                       # a reply to any part counts
+    relay.fake.from_user("ok", reply_to=3)
     assert fetched(relay)[0]["ask"] == "006"
 
 
@@ -380,7 +370,7 @@ def test_ring_doorbell_plain_unless_confidential(tmp_path):
         return json.loads((tmp_path / "stdin").read_text())
     assert sent_from(main).get("plain") is True and sent_from(wt).get("plain") is True
     (main / ".agent" / "confidential").touch()
-    assert "plain" not in sent_from(main) and "plain" not in sent_from(wt)   # a team worktree follows its main checkout
+    assert "plain" not in sent_from(main) and "plain" not in sent_from(wt)
 
 
 def test_pull_replies_plain_for_plain_projects(vm, tmp_path, monkeypatch):
@@ -400,11 +390,11 @@ def test_pull_replies_plain_for_plain_projects(vm, tmp_path, monkeypatch):
 def test_plain_new_message_answers_the_only_waiting_request(relay):
     send(relay, {"kind": "ask", "project": "p1", "ask": "004", "text": "which db?", "plain": True})
     assert "just send your answer" in relay.fake.sent[-1]
-    relay.fake.from_user("sqlite")                                           # typed into the chat, not a reply
+    relay.fake.from_user("sqlite")
     (m,) = fetched(relay)
     assert (m["kind"], m["project"], m["ask"], m["text"]) == ("answer", "p1", "004", "sqlite")
     relay.run(f"ack {m['id']}")
-    relay.fake.from_user("and another thing")                                # 004 is answered: nothing waits
+    relay.fake.from_user("and another thing")
     assert fetched(relay) == []
     assert relay.fake.sent[-1].startswith("The lab ignored a message from you: not encrypted, and no plain requests")
 
@@ -424,5 +414,5 @@ def test_answer_confirmed_by_the_lab_stops_the_request_waiting(relay):
     send(relay, {"kind": "ask", "project": "p1", "ask": "001", "text": "a?", "plain": True})
     send(relay, {"kind": "ask", "project": "p1", "ask": "002", "text": "b?", "plain": True})
     send(relay, {"kind": "reply", "project": "p1", "text": "Answer delivered", "answered": ["001"], "plain": True})
-    relay.fake.from_user("go with b")                                        # only 002 still waits
+    relay.fake.from_user("go with b")
     assert [(m["project"], m["ask"]) for m in fetched(relay)] == [("p1", "002")]

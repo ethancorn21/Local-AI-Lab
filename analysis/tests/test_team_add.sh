@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# test_team_add.sh [AGENT_TEAM] : `agent-team add` puts a new agent into an existing team (a third GPU, 2026-10-06).
-# The new checkout is a worktree of main on branch agent/<id> with its team.env, and its task registry is the union of
-# the other agents' registries, a task any of them holds as the human's staying the human's. A fresh `task-audit init`
-# there would have made every agent-created task the human's.
 set -u
 TEAMCMD=${1:-$HOME/bin/agent-team}
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

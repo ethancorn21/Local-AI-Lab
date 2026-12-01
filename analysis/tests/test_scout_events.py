@@ -40,7 +40,7 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         tgt = os.path.join(d, "target"); os.makedirs(os.path.join(tgt, "pkg"))
         open(os.path.join(tgt, "pkg", "a.py"), "w").write("".join(f"x{i} = {i}\n" for i in range(30)))
-        open(os.path.join(tgt, "pkg", "b.py"), "w").write("".join(f"def f{i}():\n    return {i}\n" for i in range(25)))   # 50 lines
+        open(os.path.join(tgt, "pkg", "b.py"), "w").write("".join(f"def f{i}():\n    return {i}\n" for i in range(25)))
         assign, run_out, ev = os.path.join(d, "assign.json"), os.path.join(d, "run.json"), os.path.join(d, "events.jsonl")
         subprocess.run([sys.executable, SCOUT, "split", "--target", tgt, "--agents", "2", "--out", assign], check=True, capture_output=True)
         subprocess.run([sys.executable, SCOUT, "run", "--url", url, "--target", tgt, "--assign", assign, "--agents", "2", "--out", run_out,
@@ -68,7 +68,6 @@ def main():
         check(all("t" in e and e["run"] == "testrun" for e in lines), "every line has a time and the run id")
         res = json.load(open(run_out))
         check(len(res["scouts"]) == 2 and all(len(s["findings"]) == 1 for s in res["scouts"]), "the run's own output is unchanged")
-        # without --events: nothing written
         ev2 = os.path.join(d, "none.jsonl")
         subprocess.run([sys.executable, SCOUT, "run", "--url", url, "--target", tgt, "--assign", assign, "--agents", "2", "--out", run_out,
                         "--rules", "2", "--cap", "32000"], check=True, capture_output=True)

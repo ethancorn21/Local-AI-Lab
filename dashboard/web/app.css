@@ -1,23 +1,13 @@
-/* Layout: a workbench for three channels. The ground is calm (soft type, quiet surfaces, agent colours as a stripe and a
-   faint wash), and the labels are loud: every kind of event (thought, answer, bash, read, edit, write, search, ask,
-   driver) is a foil chip in its own hue, so a glance at a feed says what each agent is doing without reading.
-   Red and green are kept for fail and pass, never a label. Two themes on the Espresso & Foil base
-   (~/code/projects/design/espresso-foil.md): latte (cream panels on latte), and espresso (#2B211C panels on the #1C1612 page).
-   The Live page tiles the channels like the operator's monitor: one tall pane, two stacked.
-   Agent text arrives as data and is only ever set as text (textContent), never parsed as HTML. */
 :root {
-  --bg: #E9DCCB; --raise: #F5EEDF; --sunk: #E3D5C3; --line: #CDB9A2; --line-2: #B39C83;   /* latte */
+  --bg: #E9DCCB; --raise: #F5EEDF; --sunk: #E3D5C3; --line: #CDB9A2; --line-2: #B39C83;
   --fg: #2B211C; --fg-2: #4F3F33; --muted: #6E5A49;
   --ch-a: #6f74d8; --ch-b: #cf7d93; --ch-c: #4fa595;
-  --wash: 15%;   /* how much of an agent's colour tints its header */
+  --wash: 15%;
   --attn: #d9a43b; --attn-ink: #6e500f; --attn-wash: #efdfba;
   --crit: #c4372b; --good: #2f8f3a; --crit-wash: #f0d6cf;
   --add-bg: #d8e4c8; --add-fg: #375f25; --del-bg: #eed5ca; --del-fg: #8f3627;
   --kw: #7d4a88; --str: #50722f; --com: #8f8b7a; --fn: #3a68a8;
   --shadow: rgba(43, 33, 28, 0.18);
-  /* the labels: Espresso & Foil, the same in both themes. A chip is a pill with a chrome rim around a pastel foil swept
-     from its kind's hue (--h-*), dark ink on top. Hues sit off red and green, which mean fail and pass.
-     The --k-* solids are each kind's accent for lines and rings that point at a label. */
   --chrome: linear-gradient(135deg, #fdfdfd 0%, #a9adb3 20%, #f4f5f7 42%, #7d8188 60%, #e6e8eb 80%, #9ea2a8 100%);
   --sheen: linear-gradient(110deg, transparent 38%, rgba(255, 255, 255, 0.6) 50%, transparent 62%);
   --on-foil: #2B211C;
@@ -30,7 +20,7 @@
   color-scheme: light;
 }
 :root[data-theme="dark"] {
-  --bg: #1C1612; --raise: #2B211C; --sunk: #15100D; --line: #4E3D33; --line-2: #6A5444;   /* espresso panels on the deep page */
+  --bg: #1C1612; --raise: #2B211C; --sunk: #15100D; --line: #4E3D33; --line-2: #6A5444;
   --fg: #EFE6DC; --fg-2: #D3C6B8; --muted: #B5A493;
   --ch-a: #8f94f0; --ch-b: #e397ab; --ch-c: #63bfae;
   --wash: 17%;
@@ -54,7 +44,6 @@ button { cursor: pointer; background: none; border: 0; padding: 0; }
 
 .app { display: grid; grid-template-columns: 196px minmax(0, 1fr); height: 100%; }
 
-/* rail */
 .rail { background: var(--sunk); display: flex; flex-direction: column; gap: 22px; padding: 18px 0; overflow-y: auto; border-right: 1px solid var(--line); }
 .brand { padding: 0 18px; font: 900 19px/1 var(--display); font-stretch: 75%; letter-spacing: 0.04em; text-transform: uppercase; }
 .brand span { color: var(--ch-b); }
@@ -65,7 +54,6 @@ button { cursor: pointer; background: none; border: 0; padding: 0; }
 .nav button[aria-current="true"] { color: var(--fg); border-left-color: var(--fg); background: var(--raise); font-weight: 600; }
 .nav .grow { flex: 1; min-width: 0; }
 .nav .sub { display: block; font-size: 11px; font-weight: 400; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* an agent's letter: a coin in the agent's colour with the chrome rim (set --ch on it or a parent) */
 .tag { font: 800 11px var(--display); text-transform: uppercase; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; color: var(--k-ink); flex: none;
   box-sizing: border-box; border: 2px solid transparent;
   background: var(--sheen) padding-box, linear-gradient(var(--ch, var(--fg-2)), var(--ch, var(--fg-2))) padding-box, var(--chrome) border-box;
@@ -79,7 +67,6 @@ button { cursor: pointer; background: none; border: 0; padding: 0; }
 .rail-foot { margin-top: auto; padding: 0 18px; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
 .rail-foot p { margin: 0 0 5px; }
 
-/* main + top line */
 .main { min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
 .main[data-route="live"], .main[data-route="agent"] { overflow: hidden; }
 .top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; padding: 9px 22px; border-bottom: 1px solid var(--line); background: var(--raise); }
@@ -98,7 +85,6 @@ button { cursor: pointer; background: none; border: 0; padding: 0; }
 @keyframes spin { to { transform: rotate(360deg); } }
 #view { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 
-/* ---------- live: one tall pane, two stacked */
 .wall { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
 .channel { display: flex; flex-direction: column; min-height: 0; min-width: 0; position: relative; background: var(--raise); }
 .channel.big { grid-area: 1 / 1 / 3 / 2; border-right: 1px solid var(--line); }
@@ -126,7 +112,6 @@ button { cursor: pointer; background: none; border: 0; padding: 0; }
 .ch-say input { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 2px; padding: 5px 10px; font-size: 12.5px; }
 .ch-say input:focus { border-color: var(--fg-2); outline: none; }
 
-/* ---------- feed events (shared) */
 .feed { display: flex; flex-direction: column; gap: 9px; }
 .divider { display: flex; align-items: baseline; gap: 10px; padding-top: 9px; margin-top: 3px; border-top: 1px dashed var(--line-2); }
 .divider .dial { font-size: 10.5px; color: var(--muted); }
@@ -173,7 +158,6 @@ button { cursor: pointer; background: none; border: 0; padding: 0; }
 .dots i:nth-child(2) { animation-delay: 0.2s; } .dots i:nth-child(3) { animation-delay: 0.4s; }
 @keyframes pulse { 0%, 100% { opacity: 0.2; } 50% { opacity: 1; } }
 
-/* ---------- board */
 .page { padding: 20px 22px 36px; display: flex; flex-direction: column; gap: 26px; }
 .sec-h { display: flex; align-items: baseline; gap: 14px; margin-bottom: 10px; }
 .sec-h h2 { margin: 0; font: 800 15px var(--display); font-stretch: 80%; text-transform: uppercase; letter-spacing: 0.04em; }
@@ -215,7 +199,6 @@ button { cursor: pointer; background: none; border: 0; padding: 0; }
 .fresh { animation: fresh 2.4s ease-out; }
 @keyframes fresh { from { box-shadow: 0 0 0 2px var(--attn); } to { box-shadow: 0 0 0 2px transparent; } }
 
-/* ---------- hardware */
 .hw-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
 .gauge { display: flex; flex-direction: column; gap: 7px; min-width: 0; background: var(--raise); padding: 13px 15px; border-top: 3px solid var(--ch); }
 .gauge-h { display: flex; align-items: center; gap: 8px; font: 700 13.5px var(--display); font-stretch: 85%; text-transform: uppercase; letter-spacing: 0.02em; }
@@ -250,7 +233,6 @@ table.hwt { width: 100%; border-collapse: collapse; font-size: 11.5px; }
 .hwt th { color: var(--muted); font-weight: 500; text-transform: uppercase; letter-spacing: 0.06em; }
 .scroll-x { overflow-x: auto; background: var(--raise); padding: 6px 10px; }
 
-/* ---------- one agent */
 .agent { display: grid; grid-template-columns: minmax(0, 1fr) 360px; grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 0; }
 .agent-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--raise); }
 .agent-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 7px 22px; background: var(--tint); border-top: 3px solid var(--ch); }
@@ -323,7 +305,6 @@ table.hwt { width: 100%; border-collapse: collapse; font-size: 11.5px; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
-/* ---------- live data additions */
 .banner { padding: 7px 22px; font-size: 12.5px; background: var(--attn-wash); color: var(--attn-ink); border-bottom: 1px solid var(--attn); }
 .banner.crit { background: var(--crit-wash); color: var(--crit); border-color: var(--crit); }
 .empty { padding: 40px 22px; color: var(--muted); max-width: 70ch; }
@@ -342,9 +323,6 @@ details.fold[open] > summary::after { content: " ▾"; }
 .leds.idle i.on { background: var(--line-2); }
 .chan-off .ch-head { filter: saturate(0.4); }
 
-/* ---------- the loud part: what each agent is doing, at a glance. Foil stickers on the matte page: chrome rim, pastel foil
-   swept from the kind's hue (a narrow sweep, so eleven kinds stay apart), a sheen that slides across on hover. A live chip
-   (thinking, answering, a tool running) runs that sheen on a loop: the one motion, used to say "happening now". */
 .chip, .n { --h: 215; --sat: 22%; display: inline-flex; align-items: center; justify-content: center; gap: 5px; flex: none; white-space: nowrap;
   font: 700 10px/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--on-foil);
   padding: 2px 7px; border: 2px solid transparent; border-radius: 999px;
@@ -359,14 +337,13 @@ details.fold[open] > summary::after { content: " ▾"; }
 .chip.k-read { --h: var(--h-read); --sat: 95%; } .chip.k-edit { --h: var(--h-edit); --sat: 95%; } .chip.k-write { --h: var(--h-write); --sat: 95%; }
 .chip.k-web { --h: var(--h-web); --sat: 95%; } .chip.k-ask, .n { --h: var(--h-ask); --sat: 95%; } .chip.k-driver { --h: var(--h-driver); --sat: 95%; }
 .chip.k-wait { --h: 35; --sat: 14%; }
-/* not foil: prep is the bare chrome rim; stuck, fail and pass are status colours inside the rim */
 .chip.k-prep { background: linear-gradient(var(--raise), var(--raise)) padding-box, var(--chrome) border-box; color: var(--fg); }
 .chip.k-stuck { background: var(--sheen) padding-box, linear-gradient(var(--attn), var(--attn)) padding-box, var(--chrome) border-box; color: var(--k-ink); }
 .chip.k-fail { background: var(--sheen) padding-box, linear-gradient(var(--crit), var(--crit)) padding-box, var(--chrome) border-box; color: #fff; }
 .chip.k-pass { background: var(--sheen) padding-box, linear-gradient(var(--good), var(--good)) padding-box, var(--chrome) border-box; color: #fff; }
 .chip.live { animation: sheen 2.4s ease-in-out infinite; }
 @keyframes sheen { 0%, 20% { background-position: 100% 0, 0 0, 0 0; } 80%, 100% { background-position: 0 0, 0 0, 0 0; } }
-.n { font: 700 10.5px/1.3 var(--mono); letter-spacing: 0; padding: 0 6px; }   /* requests waiting: the count wears the request foil */
+.n { font: 700 10.5px/1.3 var(--mono); letter-spacing: 0; padding: 0 6px; }
 .chip.quiet { background: none; border: 1px solid var(--line-2); padding: 3px 8px; box-shadow: none; color: var(--muted); }
 .state { font-size: 11px; padding: 3px 9px; }
 .state i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: 0.7; }
@@ -378,7 +355,6 @@ details.fold[open] > summary::after { content: " ▾"; }
 .ch-state { display: inline-flex; gap: 6px; align-items: center; }
 .agent-bar .ch-state { margin-right: 4px; }
 
-/* ---------- timeline: a node canvas, time left to right */
 .tl { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .tl-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 8px 22px; border-bottom: 1px solid var(--line); background: var(--raise); }
 .tl-bar .act.on, .tl-bar .act[aria-pressed="true"] { background: var(--fg); color: var(--raise); border-color: var(--fg); }
@@ -437,7 +413,6 @@ details.fold[open] > summary::after { content: " ▾"; }
 .tl-list li > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 760px) { .tl-drawer { position: absolute; right: 0; top: 0; bottom: 0; max-width: 92vw; z-index: 5; box-shadow: -8px 0 24px var(--shadow); } }
 
-/* lead page (Lab v2): who leads, each agent's job, the journal */
 .lead-projects { display: flex; flex-direction: column; gap: 14px; }
 .lead-proj { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; background: var(--raise); border: 1px solid var(--line); border-radius: 8px; }
 .lead-worker { padding: 6px 8px; border-radius: 6px; background: var(--tint); }

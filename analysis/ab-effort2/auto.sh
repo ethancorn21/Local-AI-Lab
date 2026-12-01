@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# auto.sh : unattended sequencer for effort A/B v2 (VM, as claude, started with setsid nohup).
-# 1. wait for GPU_FREE (the session that holds the GPU touches it when it hands over) and a healthy model server;
-# 2. classifier self-test (the auto-responder must route known requests right);
-# 3. two real smoke probes (xhigh and medium) and a plumbing sanity check on them;
-# 4. the probe phase, then the project phase (run.py go; resumable).
-# Any failed check stops it with a reason in auto.log and a STOPPED file. A HOLD file stops it after the smoke runs.
 cd /home/claude/ab-effort2-kit || exit 1
 log() { echo "$(date -u '+%F %T') $*" >> auto.log; }
 log "auto.sh started (pid $$); waiting for GPU_FREE"

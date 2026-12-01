@@ -1,16 +1,11 @@
 #!/usr/bin/env bash
-# test_stall_watchdog.sh DRIVER : the driver's stall watchdog, without a model (about 3 minutes).
-# 1 hung: a session with an unfinished pytest call and a detached grandchild in its own session -> both killed at
-#   ~STALL_KILL, .agent/stalled written, the stall note names the command.
-# 2 busy: a session that keeps writing output -> left alone.
-# 3 long: the unfinished call asked for timeout 300 -> still alive after 120 s although STALL_KILL is 60.
 set -u
 DRIVER=${1:-$HOME/bin/agent-loop}
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 sed -n '/^# --- stall watchdog ---/,/^reopen() {/p' "$DRIVER" | sed '$d' > "$T/fns.sh"
 export STALL_KILL=60
 fail=0
-run_case() {  # run_case <name> <session body>
+run_case() {
   local d=$T/$1; mkdir -p "$d/.agent"; cd "$d" || exit 1
   printf 'Status: in-progress\n# 999: test task\n' > task.md
   bash -c "$2" > s.jsonl 2>/dev/null & local spid=$!

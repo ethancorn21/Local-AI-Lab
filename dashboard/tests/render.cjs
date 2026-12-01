@@ -1,6 +1,3 @@
-/* The console page in jsdom, fed a state captured by test_e2e.py through a stand-in EventSource. Prints one JSON line
-   per check ({name, ok, detail}). Exit 3 when jsdom is missing, 1 when a check failed.
-   node render.cjs <dashboard/web> <state.json> */
 "use strict";
 let JSDOM, VirtualConsole;
 try { ({ JSDOM, VirtualConsole } = require("jsdom")); } catch (e) { process.exit(3); }
@@ -26,7 +23,6 @@ w.fetch = async (url, opts) => {
   if (!opts || opts.method !== "POST") { gets.push(url); return { ok: true, status: 200, json: async () => ({ body: { diff: [["-", "4", "old"], ["+", "4", "new()"]], path: "web/feed.py" } }) }; }
   posts.push({ url, body: JSON.parse(opts.body), headers: opts.headers }); return { ok: true, status: 202, json: async () => ({ id: "c" + posts.length }) };
 };
-// jsdom has no layout: the timeline's canvas gets a width so it draws
 Object.defineProperty(w.HTMLElement.prototype, "clientWidth", { configurable: true, get() { return this.classList?.contains("tl-stage") ? 1400 : 0; } });
 const navTo = name => [...d.querySelectorAll("#nav-main button")].find(b => b.textContent.startsWith(name))?.click();
 const push = m => es.onmessage({ data: JSON.stringify(m) });
@@ -41,9 +37,8 @@ const text = sel => [...d.querySelectorAll(sel)].map(e => e.textContent);
   const names = Object.keys(state.channels);
   const name = "demo.a", ch = state.channels[name];
   const tools = ch.events.filter(e => e.t === "tool").length;
-  const pane = () => d.getElementById(`say-${name}`)?.closest(".channel");   // this agent's pane on the live wall
+  const pane = () => d.getElementById(`say-${name}`)?.closest(".channel");
 
-  // live
   check("live: one pane per agent", d.querySelectorAll("#view .channel").length === names.length, d.querySelectorAll("#view .channel").length);
   check("live: pane shows the task", text("#view .ch-task").some(t => t === ch.meta.task), text("#view .ch-task"));
   check("live: every tool call in the pane", pane()?.querySelectorAll(".tool").length === tools, pane()?.querySelectorAll(".tool").length);
@@ -57,7 +52,6 @@ const text = sel => [...d.querySelectorAll(sel)].map(e => e.textContent);
   check("labels: a state chip in every pane header", d.querySelectorAll("#view .ch-head .chip.state").length === names.length);
   check("status: streaming count", d.getElementById("status").textContent.includes(`${names.length} streaming`), d.getElementById("status").textContent);
 
-  // live updates: a new block, streamed text, a finished tool call
   const n0 = pane().querySelectorAll(".say").length;
   push({ type: "ev", ch: name, ev: { id: "9-1", t: "say", text: "Streaming", done: false }, last: Date.now() / 1000 });
   push({ type: "upd", ch: name, id: "9-1", append: { text: " more" }, last: Date.now() / 1000 });
@@ -73,7 +67,6 @@ const text = sel => [...d.querySelectorAll(sel)].map(e => e.textContent);
   await tick();
   check("live: meta change repaints the header and nav", text("#view .ch-task").includes("a new task") && text("#nav-agents button").some(t => t.includes("a new task")));
 
-  // messaging from the pane
   const input = d.getElementById(`say-${name}`);
   input.value = "hello there";
   input.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter" }));
@@ -87,7 +80,6 @@ const text = sel => [...d.querySelectorAll(sel)].map(e => e.textContent);
   await tick();
   check("message: pending replaced by the delivered one", !d.querySelector("#view .you.pending") && text("#view .you").some(t => t.includes("hello there")));
 
-  // board
   navTo("Board");
   await tick();
   check("board: no null or undefined", !/\b(null|undefined|NaN)\b/.test(chrome()), chrome().match(/.{30}\b(null|undefined|NaN)\b.{0,10}/)?.[0]);
@@ -103,7 +95,6 @@ const text = sel => [...d.querySelectorAll(sel)].map(e => e.textContent);
   await tick();
   check("board: answer posted", posts.at(-1)?.url === "/api/answer" && posts.at(-1).body.ask === "001" && posts.at(-1).body.text === "Relative.");
 
-  // hardware, with cards, a model server and an hour of history
   const minutes = Array.from({ length: 30 }, (_, i) => Math.floor(Date.now() / 60000) * 60 - (29 - i) * 60);
   push({ type: "hw", hw: { gpus: [
     { index: 0, name: "RTX 3090", temp: 71, power: 240, cap: 250, fan: 60, util: 98, mem_used: 22000, mem_total: 24576, port: "8081" },
@@ -127,7 +118,6 @@ const text = sel => [...d.querySelectorAll(sel)].map(e => e.textContent);
         && [...d.querySelectorAll("#view .chart svg path")].some(p => (p.getAttribute("d").match(/M/g) || []).length === 2));
   check("hardware: hot card lights the nav", [...d.querySelectorAll("#nav-main button")].find(b => b.textContent.startsWith("Hardware"))?.querySelector(".led.warn") != null);
 
-  // timeline
   navTo("Timeline");
   await tick(80);
   const fl = state.flow || {};
@@ -147,12 +137,10 @@ const text = sel => [...d.querySelectorAll(sel)].map(e => e.textContent);
   await tick(60);
   check("timeline: a live change appears", d.querySelectorAll("#view .tl-node").length === nb + 1 && text("#view .tl-node").some(t => t.includes("new_file.py")));
 
-  // theme
   const t0 = d.documentElement.dataset.theme;
   d.getElementById("theme").click();
   check("theme: toggles and is remembered", d.documentElement.dataset.theme !== t0 && w.localStorage.getItem("lab-console-theme") === d.documentElement.dataset.theme);
 
-  // one agent
   d.querySelector("#nav-agents button").click();
   await tick(60);
   check("agent: no null or undefined", !/\b(null|undefined|NaN)\b/.test(chrome()), chrome().match(/.{30}\b(null|undefined|NaN)\b.{0,10}/)?.[0]);
@@ -176,7 +164,6 @@ const text = sel => [...d.querySelectorAll(sel)].map(e => e.textContent);
   await tick();
   check("board: a dropped board leaves the nav", text("#nav-main button").some(t => t.includes("no sprint yet")), text("#nav-main button"));
 
-  // the links down
   push({ type: "feed", feed: { connected: false } });
   await tick();
   check("banner: VM link down", d.getElementById("banner").textContent.includes("link from the agent VM is down"));

@@ -1,10 +1,7 @@
-/* The lab console. Data comes from the labdash server (/api/stream, Server-Sent Events); everything an agent wrote is
-   set with textContent, never parsed as HTML. Views: Live (all agents at once), Board (requests + sprint), Hardware,
-   and one agent with its task. */
 "use strict";
 const $ = (q, r = document) => r.querySelector(q);
 const SVGNS = "http://www.w3.org/2000/svg";
-const GUARD = { alert: 83, stop: 88, cpuStop: 95 };   // the temperature guard on the AI box (server/thermal)
+const GUARD = { alert: 83, stop: 88, cpuStop: 95 };
 const STALE_SECS = 90;
 
 function h(tag, attrs, ...kids) {
@@ -37,11 +34,9 @@ const clock = t => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", 
 const kTok = n => n == null ? "—" : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
 const cap1 = t => t ? t[0].toUpperCase() + t.slice(1) : "";
 const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
-/* labels: one vivid chip per kind of event (colours in app.css, --k-*) */
 const KIND = { Bash: "k-bash", Read: "k-read", Edit: "k-edit", Write: "k-write", Search: "k-web", Fetch: "k-web", Ask: "k-ask" };
 const chip = (k, text, more) => h("span", { class: `chip ${k}${more ? " " + more : ""}` }, text);
 
-/* ================================================================ state from the server */
 const S = { channels: {}, flow: {}, boards: {}, lead: null, feed: {}, hw: {}, hist: { minutes: [], temp: {}, power: {} }, skew: 0, online: false };
 const SUBS = new Set(), TICKERS = new Set(), ACKS = new Map();
 const nowS = () => Date.now() / 1000 + S.skew;
@@ -115,7 +110,6 @@ async function post(path, body) {
   return j;
 }
 
-/* ================================================================ derived facts */
 const chNames = () => Object.keys(S.channels).sort((a, b) => (S.channels[a].meta.agent || a).localeCompare(S.channels[b].meta.agent || b));
 function colorKey(name) {
   const a = (S.channels[name]?.meta.agent || "").toLowerCase();
@@ -154,7 +148,6 @@ function liveValue(kind, name) {
   if (kind === "gpu") return g ? `${g.name} · ${Math.round(g.temp)} °C · ${Math.round(g.power)} W` : "—";
   return "";
 }
-/* what an agent is doing right now, as one chip: the pane headers, the agent page, the board */
 function stateOf(name) {
   const m = S.channels[name]?.meta || {}, a = String(m.activity || "");
   if (!m.running) {
@@ -180,7 +173,6 @@ function stateChip(name, extra) {
 }
 function openAsks() { const out = []; for (const n of chNames()) for (const a of S.channels[n].snap?.asks || []) out.push({ ch: n, ...a }); return out; }
 
-/* ================================================================ rendering events (text only) */
 const HL_EXT = /\.(py|js|mjs|cjs|ts|tsx|jsx|sh|bash)$/;
 function highlight(text) {
   const frag = document.createDocumentFragment();
@@ -262,7 +254,6 @@ function updateNode(node, ev, compact, m) {
   return fresh;
 }
 
-/* one agent's feed: follows the bottom unless the reader has scrolled up */
 function feed(name, compact, scroller, onJump) {
   const el = h("div", { class: "feed" + (compact ? " compact" : "") });
   const nodes = new Map();
@@ -297,7 +288,6 @@ function feed(name, compact, scroller, onJump) {
   return { el, fill, toBottom, addPending };
 }
 
-/* messages: shown at once as pending, confirmed by the shipper's ack, replaced when the agent's session shows it */
 async function sendMsg(name, text, stop, f) {
   const note = h("small", {}, "you · sending…");
   const node = h("div", { class: "you pending", "data-text": text }, h("p", {}, text), note);
@@ -311,7 +301,6 @@ async function sendMsg(name, text, stop, f) {
   } catch (e) { node.classList.add("failed"); note.textContent = `you · not sent: ${e.message}`; }
 }
 
-/* ================================================================ charts and meters */
 function niceTicks(min, max, n) {
   const step = Math.pow(10, Math.floor(Math.log10((max - min) / n))), err = (max - min) / n / step;
   const st = step * (err >= 5 ? 10 : err >= 2 ? 5 : err >= 1.5 ? 2 : 1), out = [];
@@ -380,7 +369,6 @@ function leds(value, min, max, warn, crit, count = 28) {
 function gpuStyle(g) { const n = g.port && chanForPort(g.port); return n ? chStyle(n) : "--ch: var(--fg-2)"; }
 function gpuColor(g) { const n = g.port && chanForPort(g.port); const k = n && colorKey(n); return k ? `var(--ch-${k})` : "var(--fg-2)"; }
 
-/* ================================================================ chrome: nav, status, banner */
 let route = "live";
 function renderChrome() {
   const item = (id, lead, text, sub, tail) => h("button", { "aria-current": String(route === id), onclick: () => go(id) },
@@ -416,7 +404,6 @@ function renderChrome() {
   $("#banner").replaceChildren(...ban);
 }
 
-/* ---- live: one tall pane and the others stacked, like terminal windows on one monitor */
 function channel(name, slot) {
   const task = h("div", { class: "ch-task" }), metaRow = h("div", { class: "ch-meta v-dial" });
   const reBtn = h("button", { class: "icon-btn", title: `Reconnect ${label(name)}'s stream`, "aria-label": `Reconnect ${label(name)}` }, reloadIcon());
@@ -479,7 +466,6 @@ async function reconnect(name, btn) {
   setTimeout(() => { btn && (btn.classList.remove("spin"), (btn.disabled = false)); }, 1500);
 }
 
-/* ---- board: requests waiting for you, then each project's sprint */
 function askCard(a) {
   const ta = h("textarea", { id: `ask-${a.ch}-${a.id}`, placeholder: "Answer in your own words…", maxlength: 4000 });
   const status = h("p", { class: "ask-err" });
@@ -511,8 +497,6 @@ function boardColumns(project, b) {
         m && m.task_id === t.id ? stateChip(n) : "claimed",
         t.boxes ? h("span", { class: "boxes", title: `${t.boxes[0]} of ${t.boxes[1]} acceptance boxes ticked` }, Array.from({ length: Math.min(t.boxes[1], 12) }, (_, i) => h("i", { class: i < t.boxes[0] ? "on" : "" }))) : null]
         : (t.status === "split" ? "split: waits for its subtasks" : t.status || "in progress"))); });
-  // Not started splits in two: work an idle agent could take now, and work that waits on other tasks (with who holds
-  // those), so blocked work never reads as unassigned (frontpage 2026-10-07: "not started" held 234-238, all behind 256).
   const holder = id => (b.building.find(x => x.id === id) || {}).agent;
   const ready = b.open.filter(t => !t.waits.length), waiting = b.open.filter(t => t.waits.length);
   const readyLi = ready.map(t => h("li", {}, h("span", { class: "name" }, t.title), h("span", { class: "id v-dial" }, t.id),
@@ -543,7 +527,6 @@ function board() {
   return h("div", { class: "page" }, asksHost, boardsHost);
 }
 
-/* ---- lead (Lab v2, docs/lab-v2.md): who leads each project, each agent's job, the lead journal */
 const leadLocks = () => Object.entries((S.lead || {}).locks || {}).filter(([, k]) => k.fresh);
 const leadOn = () => leadLocks().length > 0;
 const leadSub = () => leadOn() ? leadLocks().map(([p, k]) => `${k.holder} leads ${p}`).join(" · ") : "team rules";
@@ -577,7 +560,6 @@ function leadPage() {
   return h("div", { class: "page" }, host);
 }
 
-/* ---- hardware */
 let hwTable = false;
 function hardware() {
   const host = h("div", { style: "display: flex; flex-direction: column; gap: 18px" });
@@ -626,17 +608,11 @@ function hardware() {
       h("section", {}, h("div", { class: "sec-h" }, h("h2", {}, "Power draw"), h("span", { class: "label" }, "W · last hour")), pc)));
 }
 
-/* ---- timeline: each agent's file changes over the sprint, like a node canvas. Time runs left to right; one row per
-   agent and one for main. A node is an edit or a write (click: its diff); sessions are bands, tests are ✓/✗ pills,
-   merges arc up into main, waiting is hatched. Drag or swipe to pan, pinch / Ctrl+wheel / the wheel to zoom.
-   History sessions place their changes by position in the session file (no clock in Pi's events): "≈" times. */
-const TL = { spp: 30, right: null, follow: true, project: null, open: null };   // seconds per pixel; right edge (null = now)
+const TL = { spp: 30, right: null, follow: true, project: null, open: null };
 const TL_STEPS = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400];
-// a lane, top to bottom: the driver's marks, session bands, rows of changes, "+N" for changes with no room, test runs
 const LANE = { marks: 22, bands: 24, row: 30, rows: 3, more: 20, tests: 22, pad: 8 }, MAIN_H = 44, AXIS_H = 26, GUTTER = 156;
 LANE.head = LANE.marks + LANE.bands;
 const laneH = LANE.head + LANE.row * LANE.rows + LANE.more + LANE.tests + LANE.pad;
-/* a row of labels in time order without overlaps: important ones placed first, the rest where they still fit */
 function packRow(items, gap = 4) {
   const taken = [], fits = (a, b) => taken.every(([l, r]) => b + gap <= l || a >= r + gap);
   const out = [];
@@ -660,7 +636,7 @@ function timeline() {
   const setView = (spp, right, follow) => { TL.spp = Math.max(2, Math.min(3600, spp)); TL.right = right; TL.follow = follow; schedule(); };
   const span = () => { const all = lanes.map(n => S.flow[n]?.since).filter(Boolean); return all.length ? Math.min(...all) : nowS() - 6 * 3600; };
   const fit = () => { const w = Math.max(200, stage.clientWidth - GUTTER - 40); setView((nowS() - span()) / w, null, true); };
-  const zoomBy = (f, cx) => {   // keep the time under cx where it is
+  const zoomBy = (f, cx) => {
     const w = stage.clientWidth, left = rightT() - (w - GUTTER) * TL.spp, ta = left + ((cx ?? w) - GUTTER) * TL.spp;
     const spp = Math.max(2, Math.min(3600, TL.spp * f)), nl = ta - ((cx ?? w) - GUTTER) * spp, nr = nl + (w - GUTTER) * spp;
     setView(spp, nr, TL.follow && cx == null);
@@ -681,7 +657,6 @@ function timeline() {
     const defs = s("defs"), pat = s("pattern", { id: "tl-hatch", width: 7, height: 7, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });
     pat.append(s("rect", { width: 7, height: 7, style: "fill: var(--raise)" }), s("line", { x1: 0, y1: 0, x2: 0, y2: 7, style: "stroke: var(--line-2); stroke-width: 2.5" }));
     defs.append(pat); svg.append(defs);
-    // time axis and grid
     const step = TL_STEPS.find(st => st / TL.spp >= 96) || 86400, tzo = new Date().getTimezoneOffset() * 60;
     for (let t = Math.ceil((left - tzo) / step) * step + tzo; t <= right; t += step) {
       const xx = x(t); if (xx < GUTTER) continue;
@@ -689,7 +664,6 @@ function timeline() {
       svg.append(s("line", { x1: xx, x2: xx, y1: AXIS_H - 4, y2: H, style: `stroke: var(--line); stroke-width: ${midnight ? 2 : 1}` }));
       el("tl-tick v-dial", xx + 4, 5, midnight ? new Date(t * 1000).toLocaleDateString([], { weekday: "short", day: "numeric" }) : clock(t));
     }
-    // main: merges from every agent
     const mainY = AXIS_H, mid = mainY + MAIN_H / 2;
     svg.append(s("line", { x1: GUTTER, x2: W, y1: mid, y2: mid, style: "stroke: var(--good); stroke-width: 2; opacity: 0.55" }));
     el("tl-gutter", 0, mainY, [h("span", { class: "tl-main-tag" }, "main"), h("span", { class: "muted" }, "merged work")]).style.height = `${MAIN_H}px`;
@@ -699,8 +673,7 @@ function timeline() {
       if (li % 2 === 0) svg.append(s("rect", { x: GUTTER, y: y0, width: W - GUTTER, height: laneH, style: "fill: var(--sunk); opacity: 0.35" }));
       svg.append(s("line", { x1: 0, x2: W, y1: y0, y2: y0, style: "stroke: var(--line)" }));
       const sessions = [...f.sessions.values()].sort((a, b) => a.start - b.start);
-      const endOf = (sx, i) => Math.max(sx.start + 30, sx.end ?? sessions[i + 1]?.start ?? nowS());   // a clock jump can put the end before the start
-      // waiting: hatched from the driver's "nothing to take" to the next session
+      const endOf = (sx, i) => Math.max(sx.start + 30, sx.end ?? sessions[i + 1]?.start ?? nowS());
       for (const m of f.marks.values()) if (m.kind === "wait") {
         const nxt = sessions.find(sx => sx.start > m.t), e = nxt ? nxt.start : nowS();
         if (e < left || m.t > right) continue;
@@ -709,7 +682,6 @@ function timeline() {
         svg.append(s("rect", { class: "tl-wait", x: x1, y: y0 + 3, width: x2 - x1, height: laneH - 6, fill: "url(#tl-hatch)", opacity: 0.8 }));
         if (x2 - x1 > 70) el("tl-waitlbl v-dial", x1 + 6, y0 + LANE.marks + 5, `waiting ${dur(e - m.t)}`);
       }
-      // sessions as bands
       sessions.forEach((sx, i) => {
         const e = endOf(sx, i); if (e < left || sx.start > right) return;
         const x1 = Math.max(GUTTER, x(sx.start)), x2 = Math.min(W + 2, x(e)); if (x2 - x1 < 1) return;
@@ -719,10 +691,9 @@ function timeline() {
         b.style.cssText += `;width:${x2 - x1}px;${sty}`;
         b.addEventListener("click", () => { TL.open = { type: "sess", ch: n, iter: sx.iter }; openDrawer(); });
       });
-      // file changes, packed into rows; edges join a session's changes in order
       const nodes = [...f.nodes.values()].filter(nd => nd.kind !== "Test" && nd.t >= left - 4000 * TL.spp && nd.t <= right).sort((a, b) => a.t - b.t);
       const rowEnd = Array(LANE.rows).fill(-1e9), placed = new Map();
-      let over = null;   // changes with no free row: counted into one "+N" (click zooms in there)
+      let over = null;
       const flush = () => { if (!over) return; const o = over; over = null;
         const e2 = el("tl-more v-dial", o.x, y0 + LANE.head + LANE.rows * LANE.row + 1, `+${o.n}`, { title: `${o.n} more changes here: click to zoom in` });
         e2.addEventListener("click", ev => { ev.stopPropagation(); zoomBy(0.25, o.x); }); };
@@ -731,7 +702,7 @@ function timeline() {
         const r = rowEnd.findIndex(end => end + 6 <= xx);
         if (r < 0) { if (xx >= GUTTER) { if (over && xx - over.x < 40) over.n++; else { flush(); over = { x: xx, n: 1 }; } } continue; }
         rowEnd[r] = xx + w;
-        if (xx + w < GUTTER) continue;   // off the left edge: it only takes its row
+        if (xx + w < GUTTER) continue;
         flush();
         const yy = y0 + LANE.head + r * LANE.row + 2;
         placed.set(nd.id, { x: xx, y: yy + 11, w });
@@ -748,13 +719,11 @@ function timeline() {
         if (prev && prev.iter === nd.iter) { const a = prev.p, bx = p.x, mx = (a.x + a.w + bx) / 2;
           svg.append(s("path", { d: `M${a.x + a.w},${a.y} C${mx},${a.y} ${mx},${p.y} ${bx},${p.y}`, style: "fill: none; stroke: var(--line-2); stroke-width: 1.3" })); }
         prev = { iter: nd.iter, p }; }
-      // test runs
       const yt = y0 + LANE.head + LANE.rows * LANE.row + LANE.more + 1;
       const tests = [...f.nodes.values()].filter(q => q.kind === "Test" && q.t >= left && q.t <= right).sort((a, b) => b.t - a.t)
         .map(nd => ({ nd, x: x(nd.t), w: textW(nd.fail || nd.pass, 7) + 8, important: !!nd.fail })).filter(it => it.x >= GUTTER);
       for (const { nd, x: xx } of packRow(tests))
         el(`tl-test v-dial ${nd.fail ? "f" : "p"}`, xx, yt, nd.fail ? `✗ ${nd.fail}` : `✓ ${nd.pass}`, { title: `${nd.cmd || "tests"} · ${nd.pass} passed, ${nd.fail} failed · ${nd.approx ? "≈ " : ""}${clock(nd.t)}` });
-      // the driver's marks; merges arc up into main
       const laneMarks = [];
       for (const m of f.marks.values()) {
         if (!MARKS[m.kind] || m.t < left || m.t > right) continue;
@@ -806,7 +775,6 @@ function timeline() {
       .then(j => { if (TL.open?.id === nd.id) bodyHost.replaceChildren(body(j.body) || h("p", { class: "muted" }, "Nothing to show.")); })
       .catch(() => { if (TL.open?.id === nd.id) bodyHost.replaceChildren(h("p", { class: "muted" }, "The diff is not on the server (it keeps the sprint's changes since it last started).")); });
   }
-  // panning and zooming
   let drag = null;
   stage.addEventListener("pointerdown", e => { if (e.target.closest(".tl-node, .tl-band, .tl-more, .tl-gutter, .tl-drawer")) return;
     drag = { x: e.clientX, r: rightT() }; stage.setPointerCapture(e.pointerId); stage.classList.add("dragging"); });
@@ -838,7 +806,6 @@ function timeline() {
 }
 let tlResize; window.addEventListener("resize", () => { clearTimeout(tlResize); tlResize = setTimeout(() => { if (route === "flow") notify(null, "flow"); }, 120); });
 
-/* ---- one agent: its full feed, and everything about its task beside it */
 function historyRows(rows) {
   return rows.map(r => {
     const t = v => (v ? String(v).slice(11, 16) : "");
@@ -907,7 +874,6 @@ function agentPage(name) {
     side);
 }
 
-/* ================================================================ routing, ticking */
 function go(id, keepScroll) {
   if (!["live", "lead", "board", "hardware", "flow"].includes(id) && !S.channels[id] && Object.keys(S.channels).length) id = "live";
   route = id; SUBS.clear(); TICKERS.clear();
@@ -930,7 +896,7 @@ function paintTheme() {
 $("#theme").addEventListener("click", () => {
   const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = t; store.set("lab-console-theme", t); paintTheme();
-  if (route === "hardware") notify(null, "hist");   // the charts read colours when drawn
+  if (route === "hardware") notify(null, "hist");
 });
 paintTheme();
 $("#reconnect-all").addEventListener("click", async () => {

@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# test_team.sh DRIVER_DIR : team mode end to end with two stub agents, no model (about 4-6 minutes). Run on the VM.
-# DRIVER_DIR holds agent-loop, agent-team-lib, agent-team, task-audit, codemap-gen, decisions-archive (default: the
-# repo's harness/driver next to this file). A private HOME (its own projects folder) keeps it away from the real agents.
-# Scenario 1 (tt): planning by one agent while the other waits; parallel work; a dependency honoured (003 after 001 is
-#   in main); two tasks touching the same files never held at once (001, 004); every task done in main; the goal check
-#   and a clean stop of both loops; only 000/999 registered as the human's; no duplicate task numbers.
-# Scenario 4 (tp): prep while a dependency is built, the cut, the notes into main, the hand-off to the claimer.
-# Scenario 2 (tc): two tasks that write the same file they did not declare, at the same time: one merge conflict,
-#   caught, explained in DECISIONS.md, resolved, both tasks end up in main.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 DRIVER=${1:-$HERE/../../harness/driver}
@@ -21,18 +12,17 @@ sudo cp -r /home/agent/.agent-kit/template "$H/.agent-kit/" && sudo chown -R "$(
 printf '[user]\n\tname = t\n\temail = t@t\n' > "$H/.gitconfig"
 : > "$H/.agent-kit/agents/a.env"; : > "$H/.agent-kit/agents/b.env"
 FX=$T/fixtures; mkdir -p "$FX"
-task() {  # task <file> <depends> <touches> [extra line]
+task() {
   printf 'Status: open\n# %s\n\nDepends on: %s\nTouches: %s\n%s\n## Acceptance criteria\n- [ ] done\n' "${1%.md}" "$2" "$3" "${4:-}" > "$FX/$1"
 }
 export HOME=$H STUB_FIXTURES=$FX STUB_SLEEP=3 TEAM_WAIT_S=3 TEST_CMD=true NO_PROGRESS_LIMIT=20
 export PATH="$H/.npm-global/bin:$H/bin:/usr/local/bin:/usr/bin:/bin"
-# the driver waits for a model server: a static one that answers /v1/models
 MS=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 mkdir -p "$T/srv/v1"; echo '{"data":[{"id":"stub"}]}' > "$T/srv/v1/models"
 python3 -m http.server --bind 127.0.0.1 "$MS" --directory "$T/srv" > /dev/null 2>&1 & SRV=$!
 export LLM_URL=http://127.0.0.1:$MS
 fail=0; ok() { echo "ok   $*"; }; bad() { echo "FAIL $*"; fail=1; }
-run_team() {  # run_team <name> : init, start, wait until both loops stop after the goal check (max ~8 min)
+run_team() {
   mkdir -p "$PR/$1"; echo "# Test goal" > "$PR/$1/GOAL.md"
   agent-team init "$1" a b > /dev/null || { bad "$1: init failed"; return 1; }
   agent-team start "$1" > /dev/null
@@ -47,7 +37,6 @@ run_team() {  # run_team <name> : init, start, wait until both loops stop after 
   [ "$nd" -eq 0 ] && ok "$1: every task done in main ($(ls "$PR/$1"/tasks/[0-9]*.md | wc -l) tasks)" || bad "$1: $nd task(s) not done in main"
 }
 
-# --- scenario 1 ---
 task 001-core.md none "src/core/"
 task 002-ui.md none "src/ui/"
 task 003-api.md "001" "src/api/"
@@ -90,9 +79,6 @@ for id in a b; do
   case $h in "['000']"|"['000', '999']") ok "tt: agent $id human tasks $h" ;; *) bad "tt: agent $id human tasks $h" ;; esac
 done
 
-# --- scenario 1b: GOAL.md changes after the team finished -> 000 re-planned, a second goal-check round, clean stop.
-# Both tasks are done in main from round 1 and reopened by the driver; they must not look like a stale view
-# (frontpage 2026-10-02: the lead spun refusing and forcing 999).
 n0=$(wc -l < "$M/.agent/team/events.jsonl")
 (cd "$M" && echo "- one more wish" >> GOAL.md && git commit -qam "[human] GOAL.md: one more wish")
 agent-team start tt > /dev/null
@@ -117,27 +103,22 @@ check(not odd, f"no deadlock, stale view or stale claim {odd if odd else ''}")
 sys.exit(1 if bad else 0)
 PY
 
-# --- scenario 2: two tasks write the same undeclared file at the same time ---
 rm -f "$FX"/*.md
 task 001-left.md none "src/left/" "Stub-writes: shared.txt"
 task 002-right.md none "src/right/" "Stub-writes: shared.txt"
-export STUB_SLEEP=8 STUB_NO_STATUS='999-'; run_team tc; unset STUB_NO_STATUS   # also: a goal check whose status is left open must still end
+export STUB_SLEEP=8 STUB_NO_STATUS='999-'; run_team tc; unset STUB_NO_STATUS
 M=$PR/tc
 grep -q '"merge_conflict".*shared.txt' "$M/.agent/team/events.jsonl" && ok "tc: the undeclared shared file was caught as a merge conflict" || bad "tc: no merge conflict recorded for shared.txt"
 [ -d "$M/src/left" ] && [ -d "$M/src/right" ] && ok "tc: after the conflict both tasks' work is in main" || bad "tc: work missing in main"
 grep -qs 'cannot go into main yet' "$M.a/DECISIONS.md" "$M.b/DECISIONS.md" "$M/DECISIONS.md" && ok "tc: the reopened task was told why (DECISIONS.md)" || bad "tc: no conflict reason in DECISIONS.md"
 for id in a b; do grep -h "team:" "$PR/tc.$id/.agent/loop.log" | sed "s/^/     $id /" | tail -6; done
 
-# --- scenario 3: both agents stopped mid-task and started again -> each takes back its own task, nothing is stolen
 rm -f "$FX"/*.md
 task 001-slow-left.md none "src/left/"
 task 002-slow-right.md none "src/right/"
 export STUB_SLEEP=25
 mkdir -p "$PR/tr"; echo "# Restart goal" > "$PR/tr/GOAL.md"
 agent-team init tr a b > /dev/null
-# The incident (frontpage 2026-10-02): after a restart, the agent that starts first picks the lowest open task, which
-# is the OTHER agent's (open in its checkout, its old loop gone). So: b alone plans and takes 001, then a takes 002;
-# restart with a first.
 claimed() { grep -qE "\"agent\":\"$1\",\"event\":\"claim\",\"task\":\"[^\"]*$2" "$PR/tr/.agent/team/events.jsonl" 2>/dev/null; }
 agent-start "$PR/tr.b" > /dev/null
 for _ in $(seq 1 60); do sleep 2; claimed b 001-slow && break; done
@@ -165,9 +146,6 @@ check(any(e["event"] == "merge" and "001-slow" in e["task"] for e in ev) and any
       "both tasks merged after the restart")
 sys.exit(1 if bad else 0)
 PY
-# --- scenario 4: prep and the hand-off. b (slow, 1-file tasks) can never take 001, so while a builds it b prepares
-# 002 (the longest chain behind 001); when 001 is merged, b's prep session is cut, its notes go into main, and a,
-# claiming 002 at once, waits for them and starts from them. Only the notes survive the prep session.
 rm -f "$FX"/*.md
 task 001-base.md none "src/base/, src/base2/" $'Stub-sleep: 25\nSplit: no - test fixture'
 task 002-next.md "001" "src/next/"

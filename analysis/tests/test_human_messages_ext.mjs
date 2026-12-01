@@ -1,7 +1,3 @@
-// node --experimental-strip-types test_human_messages_ext.mjs [EXT_DIR] : the human-messages extension, no model.
-// The real human-messages.ts is loaded against a mock Pi API in a temp project. Checked: a message the human typed is
-// delivered as the human's; one whose first line starts with "[driver]" (team mode: another agent carved part of this
-// task, 2026-10-07) is delivered as the driver's, without that line; both are moved to .agent/inbox/delivered/.
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";

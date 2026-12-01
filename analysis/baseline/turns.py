@@ -11,7 +11,6 @@ from collections import defaultdict
 from datetime import datetime
 
 SINCE, UNTIL = datetime.fromisoformat(sys.argv[1]), datetime.fromisoformat(sys.argv[2])
-# per-card speeds from the servers' cumulative counters (tokens per second while decoding / prefilling uncached input)
 SPEED = {"a": (93.3, 813.0), "c": (85.0, 734.0), "b": (20.45, 577.0)}
 TEST = re.compile(r"(pytest|npm (run )?test|node --test|playwright|test_e2e|\be2e/|\.spec\.mjs|unittest)")
 BUILD = re.compile(r"(pip |npm (ci|install)|uv |venv|make\b|python3? -m (pip|venv))")
@@ -20,7 +19,7 @@ for ch in ("a", "b", "c"):
     root = f"/home/agent/projects/frontpage.{ch}/.agent"
     dec, pre = SPEED[ch]
     for l in open(f"{root}/iterations.jsonl"):
-        try:   # a line cut short (the VM's disk filled on 2026-10-11) is skipped
+        try:
             r = json.loads(l)
         except ValueError:
             continue
@@ -48,7 +47,6 @@ for ch in ("a", "b", "c"):
             o["out"] += u.get("output") or 0
             mt = (u.get("input") or 0) / pre + (u.get("output") or 0) / dec
             t0 = m["timestamp"] / 1000
-            # results of this turn's tools, then the next assistant message
             j, last_res, nxt = i + 1, None, None
             while j < len(msgs):
                 if msgs[j].get("role") == "toolResult":
@@ -58,7 +56,7 @@ for ch in ("a", "b", "c"):
                     break
                 j += 1
             end_of_turn = last_res or nxt
-            if end_of_turn is None:   # last turn: model time only, rest is session close
+            if end_of_turn is None:
                 o["model"] += mt
                 continue
             span = max(0.0, end_of_turn - t0)

@@ -1,4 +1,3 @@
-/* Runs in <head>, before the page paints: the saved theme (light or dark), else the system's. app.js owns the toggle. */
 "use strict";
 (() => {
   let t = null;

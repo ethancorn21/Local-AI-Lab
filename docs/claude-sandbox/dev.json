@@ -1,0 +1,80 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(~/.ssh/**)",
+      "Read(~/.gnupg/**)",
+      "Read(~/.config/.wrangler/**)",
+      "Read(~/.config/localcompute/**)",
+      "Read(~/.local/share/opencode/**)",
+      "Read(~/.claude/.credentials.json)",
+      "Read(~/.claude/sessions/**)",
+      "Read(//home/ethan/code/projects/automation/.env)",
+      "Read(//home/ethan/code/projects/paperclip-local/.env)",
+      "Edit(~/.local/bin/**)",
+      "Edit(~/.bashrc)",
+      "Edit(~/.profile)",
+      "Edit(~/.bash_profile)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "autoAllowBashIfSandboxed": true,
+    "excludedCommands": [
+      "lc *",
+      "systemctl *",
+      "journalctl *",
+      "tailscale status *",
+      "peek *",
+      "git push *",
+      "git pull *",
+      "git fetch *",
+      "git clone *",
+      "git ls-remote *",
+      "ssh *",
+      "scp *",
+      "rsync *"
+    ],
+    "filesystem": {
+      "allowWrite": [
+        "~/.npm",
+        "~/.cache",
+        "/tmp"
+      ]
+    },
+    "network": {
+      "tlsTerminate": {},
+      "allowedDomains": [
+        "github.com",
+        "*.github.com",
+        "*.githubusercontent.com",
+        "registry.npmjs.org",
+        "pypi.org",
+        "files.pythonhosted.org",
+        "huggingface.co",
+        "*.huggingface.co"
+      ]
+    },
+    "credentials": {
+      "files": [
+        {
+          "path": "~/.config/gh/hosts.yml",
+          "mode": "mask",
+          "extract": "oauth_token:\\s*(\\S+)",
+          "maskDuplicates": true,
+          "onExtractNoMatch": "deny",
+          "injectHosts": [
+            "api.github.com",
+            "github.com"
+          ]
+        }
+      ],
+      "envVars": [
+        {
+          "name": "CLAUDE_CODE_MESSAGING_TOKEN",
+          "mode": "deny"
+        }
+      ]
+    }
+  }
+}

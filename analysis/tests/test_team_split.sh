@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# test_team_split.sh [DRIVER_DIR] : a task bigger than another running agent's TEAM_MAX_TOUCHES is split by the agent
-# that takes it, and the split's task files go into main at once (frontpage 2026-10-03: a 19-file task headed the
-# sprint's chain; the 8-file agent sat idle, and a claim covers subtasks, so only new top-level tasks can help it).
-# Real git repo and worktrees; agent a and agent b are this shell's functions run with different AGENT_IDs.
 set -u
 D=${1:-$HOME/bin}
 T=$(mktemp -d); trap 'kill $bpid 2>/dev/null; rm -rf "$T"' EXIT
@@ -25,7 +21,7 @@ sleep 300 & bpid=$!
 echo $$ > "$P/.agent/team/loops/a.pid"; echo $bpid > "$P/.agent/team/loops/b.pid"
 claim() { mkdir -p "$P/.agent/team/claims/$2"; echo "$1 $([ "$1" = a ] && echo $$ || echo $bpid) $(date +%s) $P.$1/tasks/$3" > "$P/.agent/team/claims/$2/owner"; }
 claim a 218 218-big.md; claim b 225 225-bs.md
-as() {  # as <agent> <dir> <commands> : run with that agent's identity and the driver's helpers
+as() {
   ( cd "$2" && export TEAM_DIR=$P AGENT_ID=$1 HOME; [ "$1" = b ] && export TEAM_MAX_TOUCHES=8
     eval "$(sed -n '/^status_of()/p; /^task_id()/p' "$D/agent-loop")"; log() { echo "LOG $*" >> "$T/log"; }
     . "$D/agent-team-lib"; eval "$3" )
@@ -44,9 +40,7 @@ kill $bpid; wait $bpid 2>/dev/null
 [ -z "$(as a "$P.a" 'team_split_note tasks/218-big.md')" ] && ok "b not running: no note" || bad "note while b is stopped"
 sleep 300 & bpid=$!; echo $bpid > "$P/.agent/team/loops/b.pid"; claim b 225 225-bs.md
 
-# a's split session: parts 223 (free) and 224 (after 223); 218 waits for both and keeps 2 files; 219 gains 224;
-# a also touches 220 (which main changed meanwhile) and b's claimed 225: both must stay as main/b have them
-cd "$P.a"; printf "\n## Hand-over\nbox 1 built\n" >> tasks/218-big.md && git commit -qam "218: hand-over"   # main's 218 is now older
+cd "$P.a"; printf "\n## Hand-over\nbox 1 built\n" >> tasks/218-big.md && git commit -qam "218: hand-over"
 head0=$(git rev-parse HEAD)
 task 223-part-one open none "src/m01.py, src/m02.py, src/m03.py, src/m04.py, src/m05.py, src/m06.py"
 task 224-part-two open 223 "src/m07.py, src/m08.py, src/m09.py, src/m10.py, src/m11.py"

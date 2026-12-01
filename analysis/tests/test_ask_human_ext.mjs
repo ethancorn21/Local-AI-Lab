@@ -1,8 +1,3 @@
-// node --experimental-strip-types test_ask_human_ext.mjs EXT_DIR TYPEBOX_DIR : the ask_human tool's recommend and
-// human_only rules, no model. The real ask-human.ts is copied next to a node_modules/typebox link (Pi's own copy) and
-// loaded against a mock Pi API, with a stub doorbell. Checked: a decision without a recommendation is refused; an
-// unknown human_only reason is refused; a recommendation lands in the request file and in the doorbell text; a
-// human_only request needs no recommendation and is marked `human-only: <reason>` (the loop never auto-decides it).
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";

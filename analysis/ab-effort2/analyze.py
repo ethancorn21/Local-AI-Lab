@@ -16,8 +16,6 @@ import subprocess
 import sys
 
 KIT = "/home/claude/ab-effort2-kit"
-# Model arm (2026-10-01): AB_SCHEDULE = comma-separated schedule files (default schedule.json), AB_ARMS = the arms that
-# get judge packets (default: all), AB_TAG = suffix for the outputs (summary<TAG>.json/md, packets<TAG>/).
 SCHEDULES = [s if s.startswith("/") else f"{KIT}/{s}" for s in os.environ.get("AB_SCHEDULE", "schedule.json").split(",")]
 ARMS = [a for a in os.environ.get("AB_ARMS", "").split(",") if a]
 TAG = os.environ.get("AB_TAG", "")
@@ -122,7 +120,6 @@ def md(rows, summ):
     return "\n".join(L) + "\n"
 
 
-# ---------- judge packets ----------
 def product_files(pdir):
     files = [f for f in git(pdir, "ls-files").splitlines() if f.endswith(TEXT_EXT) and not MEMORY.search(f)]
     return files
@@ -186,7 +183,7 @@ def mutation(r, pdir, res):
     if os.path.exists(f"{res}/mutation.json"):
         return json.loads(read(f"{res}/mutation.json"))
     n = 40 if r["kind"] == "project" else 30
-    seed = int(re.sub(r"\D", "", r["id"]) or 0)   # r001 -> 1; MoE arm ids m001 -> 1
+    seed = int(re.sub(r"\D", "", r["id"]) or 0)
     tmp = subprocess.run(["sudo", "-u", "agent", "mktemp", "-d", "/tmp/abmut.XXXXXX"], capture_output=True, text=True).stdout.strip()
     try:
         subprocess.run(["sudo", "-u", "agent", "git", "clone", "-q", pdir, f"{tmp}/p"], check=True, capture_output=True)

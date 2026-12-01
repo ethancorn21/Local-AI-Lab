@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# dashboard/deploy/push [aibox|vm]: install the console's code from this checkout and restart it. Default: both ends.
-# The one-time setup (accounts, keys, config, systemd units, the Mac's tunnel) is in dashboard/README.md.
-# Hosts are your ssh aliases: AIBOX (default aibox) and VM (default harnessvm); both need sudo.
 set -euo pipefail
 AIBOX=${AIBOX:-aibox}
 VM=${VM:-harnessvm}

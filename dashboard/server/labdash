@@ -34,9 +34,9 @@ CONF = json.load(open(CONF_PATH))
 HOSTS = set(CONF.get("hosts", ["localhost:8700", "127.0.0.1:8700"]))
 WEB = CONF.get("web", "/opt/labdash/web")
 SOCK = CONF.get("socket", "/run/labdash/ingest.sock")
-SERVERS = CONF.get("servers", {})          # port -> {gpu: uuid, kind: vllm|llama, ctx: tokens}
+SERVERS = CONF.get("servers", {})
 MAX_EVENTS = 2500
-MAX_FLOW_NODES = 4000      # timeline entries kept per agent (a sprint so far is ~1000)
+MAX_FLOW_NODES = 4000
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
@@ -54,7 +54,7 @@ def tidy(o, depth=0):
     """Untrusted data from the VM, bounded: strings, lists and nesting capped. The browser renders it as text."""
     if depth > 6:
         return None
-    if isinstance(o, str):   # a whole thinking block arrives as one string when a channel is replayed
+    if isinstance(o, str):
         return o if len(o) <= 200000 else o[:200000] + " …"
     if isinstance(o, bool) or o is None or isinstance(o, (int, float)):
         return o
@@ -65,16 +65,14 @@ def tidy(o, depth=0):
     return None
 
 
-# ------------------------------------------------------------------------------------------------ shared state
-
 class Hub:
     def __init__(self):
         self.lock = threading.RLock()
-        self.channels = {}       # name -> {meta, events, idx, snap, last}
-        self.flow = {}           # name -> the timeline: {since, sessions, nodes, marks, done}; diffs in flow_bodies
-        self.flow_bodies = {}    # (name, node id) -> the node's diff or code, fetched when the operator opens it
+        self.channels = {}
+        self.flow = {}
+        self.flow_bodies = {}
         self.boards = {}
-        self.lead = None   # Lab v2: who leads, each agent's job, the lead journal (docs/lab-v2.md)
+        self.lead = None
         self.feed = {"connected": False, "since": None, "host": None}
         self.hw = {}
         self.hist = {"temp": {}, "power": {}, "minutes": []}
@@ -82,13 +80,12 @@ class Hub:
         self.feed_conn = None
         self.feed_lock = threading.Lock()
 
-    # ---- browsers
     def broadcast(self, msg):
         data = json.dumps(msg, separators=(",", ":"))
         for q in list(self.clients):
             try:
                 q.put_nowait(data)
-            except queue.Full:   # a browser that fell this far behind starts over: its stream ends, it reconnects
+            except queue.Full:
                 q.dead = True
                 self.clients.discard(q)
 
@@ -148,17 +145,16 @@ class Hub:
             self.clients.add(q)
         return q
 
-    # ---- the shipper's lines
     def handle(self, o):
         op, ch = o.get("op"), o.get("ch")
         if ch is not None and (not isinstance(ch, str) or not NAME.match(ch)):
             return
         with self.lock:
             now = time.time()
-            if op == "hello":   # a reconnect: the page keeps every pane until the shipper resets it or says it is gone
+            if op == "hello":
                 self.feed.update(connected=True, since=now, host=str(o.get("host", ""))[:64])
                 self.broadcast({"type": "feed", "feed": self.feed})
-            elif op == "synced":   # the shipper's full list after a (re)connect: anything else stopped while it was away
+            elif op == "synced":
                 keep, projects = o.get("channels"), o.get("projects")
                 if not isinstance(keep, list) or not isinstance(projects, list):
                     return
@@ -179,7 +175,7 @@ class Hub:
             elif op == "meta":
                 m = tidy(o.get("meta") or {})
                 self.channels[ch]["meta"].update(m)
-                self.channels[ch]["last"] = now   # activity lines count: a long tool call streams nothing else
+                self.channels[ch]["last"] = now
                 self.broadcast({"type": "meta", "ch": ch, "meta": m, "last": now})
             elif op == "ev":
                 ev = tidy(o.get("ev") or {})
@@ -237,7 +233,6 @@ class Hub:
                 c["idx"].pop(e.get("id"), None)
             del ev[:cut]
 
-    # ---- commands to the VM
     def to_feed(self, obj):
         with self.feed_lock:
             conn = self.feed_conn
@@ -253,8 +248,6 @@ class Hub:
 HUB = Hub()
 
 
-# ------------------------------------------------------------------------------------------------ the ingest socket
-
 BAD_LINES = set()
 
 
@@ -265,7 +258,7 @@ def feed_reader(conn):
             line = fh.readline(1 << 20)
             if not line:
                 break
-            if not line.endswith(b"\n"):   # longer than the cap: skip the rest of it
+            if not line.endswith(b"\n"):
                 while line and not line.endswith(b"\n"):
                     line = fh.readline(1 << 20)
                 continue
@@ -276,7 +269,7 @@ def feed_reader(conn):
             if isinstance(o, dict):
                 try:
                     HUB.handle(o)
-                except Exception as e:   # a line of the wrong shape costs that line, not the link
+                except Exception as e:
                     kind = (str(o.get("op"))[:20], type(e).__name__)
                     if kind not in BAD_LINES:
                         BAD_LINES.add(kind)
@@ -310,7 +303,7 @@ def feed_server():
     srv.listen(2)
     while True:
         conn, _ = srv.accept()
-        with HUB.feed_lock:   # one shipper at a time: the newest wins
+        with HUB.feed_lock:
             if HUB.feed_conn is not None:
                 try:
                     HUB.feed_conn.shutdown(socket.SHUT_RDWR)
@@ -320,8 +313,6 @@ def feed_server():
         log("feed connected")
         threading.Thread(target=feed_reader, args=(conn,), daemon=True).start()
 
-
-# ------------------------------------------------------------------------------------------------ hardware
 
 def num(s):
     try:
@@ -383,7 +374,7 @@ def model_server(port, spec):
         LAST_GEN[port] = (now, gen)
         rate = (gen - last[1]) / (now - last[0]) if last and now > last[0] else 0.0
         running = vals["vllm:num_requests_running"] > 0
-        state = "generating" if rate > 0 else ("reading" if running else "idle")   # tokens in the last 3 s count
+        state = "generating" if rate > 0 else ("reading" if running else "idle")
         return {"state": state, "tok_s": round(rate, 1) if rate > 0 else None, "kv_pct": round(100 * vals["vllm:kv_cache_usage_perc"]), "ctx_max": spec.get("ctx")}
     except Exception:
         return {"state": "down"}
@@ -402,7 +393,7 @@ def backfill():
     now = time.time()
     cut, prev = now - 3600, None
     acc = collections.defaultdict(lambda: collections.defaultdict(list))
-    for r in reversed(rows):   # newest first; stop at the hour's edge or where the log's clock jumped
+    for r in reversed(rows):
         f = r.split(",")
         if len(f) < 10:
             continue
@@ -410,7 +401,7 @@ def backfill():
             t = time.mktime(time.strptime(f[0], "%Y-%m-%dT%H:%M:%S"))
         except ValueError:
             continue
-        if t > now + 60:   # stamped in the future: a stretch written before a time zone change
+        if t > now + 60:
             continue
         if t < cut or (prev is not None and t > prev + 120):
             break
@@ -464,7 +455,7 @@ def sampler():
         if now_minute != cur_minute:
             with HUB.lock:
                 h = HUB.hist
-                again = bool(h["minutes"]) and h["minutes"][-1] == cur_minute   # the backfill already has part of it
+                again = bool(h["minutes"]) and h["minutes"][-1] == cur_minute
                 if not again:
                     h["minutes"] = (h["minutes"] + [cur_minute])[-60:]
                 for name in set(h["temp"]) | set(minute_acc):
@@ -483,8 +474,6 @@ def sampler():
             cur_minute = now_minute
         time.sleep(3)
 
-
-# ------------------------------------------------------------------------------------------------ HTTP
 
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "labdash"
@@ -574,7 +563,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(403, {"error": "cross-site request refused"})
         try:
             n = int(self.headers.get("Content-Length") or 0)
-            if n > 65536:   # read what was sent (up to 1 MiB) so the client gets the answer, not a reset connection
+            if n > 65536:
                 left = min(n, 1 << 20)
                 while left > 0:
                     chunk = self.rfile.read(min(left, 65536))
@@ -622,7 +611,7 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
     request_queue_size = 64
 
-    def server_bind(self):   # HTTPServer's own looks its address up in DNS first (getfqdn), which can hang startup
+    def server_bind(self):
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = "localhost", self.server_address[1]
 

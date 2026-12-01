@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# test_task_format.sh DRIVER_DIR TOOLS_DIR : the task-file format (refactor map card 2, 2026-10-08), end to end with the
-# scripted single-agent stub (stubpi), no model, about a minute. Run on the VM.
-#   1 (001) sets its status to `Status: Done (verified)` with every box ticked, logs a decision, and writes task 003
-#     with its dependency under a `## Depends on` heading (what the old format guide showed)
-#         -> 001 is verified done and its decision archived (every reader sees "done"); the loop log names 003's heading
-#   2 (002) its prompt says to fix 003 and gives the line to write (`Depends on: 001`); it fixes 003 and finishes 002
-#   3 (003) its prompt no longer asks for a fix; done.  sprint-progress counts all three done.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 DRIVER=${1:-$HERE/../../harness/driver}; TOOLS=${2:-$HERE/../../harness/tools}

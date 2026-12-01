@@ -79,7 +79,6 @@ def gen(repo, n, seed, out):
             else:
                 continue
             pool += [(rel, *x) for x in s]
-    # stratify: Python 60%, JS 25%, templates 15%
     by = {"py": [x for x in pool if x[0].endswith(".py")], "js": [x for x in pool if x[0].endswith(".js")],
           "html": [x for x in pool if x[0].endswith(".html")]}
     want = {"py": round(n * .6), "js": round(n * .25)}

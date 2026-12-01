@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# archive/tests/test_archive.sh: the lab archive end to end, on a Linux host with GNU tar, zstd, git and python3 >= 3.9
-# (the AI box). Fake projects -> lab-archive-send -> lab-archive-ingest -> lab-archive sample/seal/export -> checks.
-# Nothing outside a temp dir is touched.
 set -uo pipefail
 D=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'kill $HTTP 2>/dev/null; rm -rf "$T"' EXIT
@@ -21,7 +18,6 @@ newest() { uploads | tail -1; }
 members() { zstd -dcq "$1" | tar -t; }
 g() { git -C "$1" -c user.email=t@t -c user.name=t "${@:2}"; }
 
-# ---- fake projects: a solo project (both session formats), a team (main + agent a), a hidden one, an unlisted one
 mkdir -p "$P/demo/.agent/sessions/iter-0002.d" "$P/tm/.agent/team" "$P/tm.a/.agent/sessions" "$P/secret/.agent" "$P/other/.agent"
 cat > "$P/demo/.agent/iterations.jsonl" <<'EOF'
 {"iter":1,"task":"tasks/001-hello.md","start":"2026-10-01T10:00:00-05:00","end":"2026-10-01T10:05:00-05:00","agent_secs":290,"agent_commits":2,"verify":"accepted","status_after":"done","harness":{"big":"x"}}
@@ -54,7 +50,6 @@ echo leak > "$P/secret/.agent/iterations.jsonl"; echo leak > "$P/other/.agent/it
 printf 'demo\n# a comment\ntm  \nsecret\n../escape\n' > "$T/kit/list"; echo secret > "$T/kit/hidden"
 sleep 1
 
-# ---- send
 out=$(send); echo "$out" | sed 's/^/     /'
 check "first send stored one upload" '[ "$(uploads | wc -l)" = 1 ]'
 m=$(members "$(newest)")
@@ -75,7 +70,6 @@ echo more >> "$P/demo/README"; g "$P/demo" commit -qam two; sleep 1; send > /dev
 check "a new commit: a new bundle of that project only" 'm=$(members "$(newest)"); grep -qx "bundles/demo.bundle" <<<"$m" && ! grep -qx "bundles/tm.bundle" <<<"$m"'
 check "a failed upload is resent" 'n=$(uploads | wc -l); echo x >> "$P/tm/.agent/team/events.jsonl"; LAB_PROJECTS=$P LAB_ARCHIVE_LIST=$T/kit/list LAB_ARCHIVE_HIDDEN=$T/kit/hidden LAB_ARCHIVE_STATE=$T/state LAB_ARCHIVE_TARGET=/bin/false bash "$D/lab-archive-send" 2>/dev/null; [ $? = 1 ] && [ "$(uploads | wc -l)" = $n ] && send >/dev/null && members "$(newest)" | grep -qx "tm/.agent/team/events.jsonl"'
 
-# ---- ingest refusals: nothing stored, nothing left behind
 n=$(uploads | wc -l)
 z=$T/z.zst; echo payload | zstd -q > "$z"; zs=$(stat -c %s "$z"); zh=$(sha256sum "$z" | cut -c1-64)
 check "no size and checksum: refused" '[ "$("$T/ingest" < "$z")" = "refused usage" ]'
@@ -84,15 +78,13 @@ check "not zstd: refused" 'h=$(echo hi | sha256sum | cut -c1-64); [ "$(echo hi |
 check "over the cap: refused" '[ "$(LAB_ARCHIVE_CAP=4 "$T/ingest" $zs $zh < "$z")" = "refused too-big" ]'
 check "no space: refused" '[ "$(LAB_ARCHIVE_MIN_FREE=$((1 << 62)) "$T/ingest" $zs $zh < "$z")" = "refused disk-full" ]'
 check "refusals stored nothing and left no parts" '[ "$(uploads | wc -l)" = $n ] && [ -z "$(find "$R/vm" -name ".*.part")" ]'
-# the VM can send anything that passes ingest: a zstd that is no tar, a ledger with a non-object line and a bad row
 check "a zstd that is no tar is stored (ingest does not parse)" '[ "$("$T/ingest" $zs $zh < "$z" | cut -d" " -f1)" = stored ]'
 printf '%s\n' '[1, 2]' '{"iter": "x", "start": 5, "agent_secs": "x", "task": "tasks/009-bad.md"}' >> "$P/demo/.agent/iterations.jsonl"
 sleep 1; send > /dev/null
 
-# ---- AI box side: hardware log with the UTC -> local switch, model server counters, then seal + export
 { echo "time,cpu_pkg_c,cpu_max_core_c,gpu,name,gpu_c,gpu_w,gpu_fan_pct,gpu_util_pct,thermal_slowdown"
   for m in 00 01 02 03 04 05; do for s in 00 15 30 45; do echo "2026-10-01T15:$m:$s,60,61,0,RTX 3090 Ti,70,300,80,95,0"; done; done
-  for m in 00 01 02; do for s in 00 15 30 45; do echo "2026-10-01T12:$m:$s,60,61,0,RTX 3090 Ti,65,200,70,90,0"; done; done   # local time now
+  for m in 00 01 02; do for s in 00 15 30 45; do echo "2026-10-01T12:$m:$s,60,61,0,RTX 3090 Ti,65,200,70,90,0"; done; done
   echo "garbage,row"; } > "$T/hwtemps.csv"
 mkdir -p "$T/www"; PORT=$((20000 + RANDOM % 20000))
 printf '# HELP x\nvllm:generation_tokens_total{model="q"} 1000\nvllm:num_requests_running{model="q"} 1\nvllm:kv_cache_usage_perc{model="q"} 0.25\n' > "$T/www/metrics"

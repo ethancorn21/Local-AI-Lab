@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# test_replan.sh [AGENT_LOOP] : a re-plan after a GOAL.md change starts its session count from 0 (split nudge and
-# STALLED flag), and reopening a finished plan drops the GOAL.md change notes that plan already covered, while an
-# unfinished plan keeps them (its last change may not be planned in yet).
 set -u
 LOOP=${1:-$HOME/bin/agent-loop}
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -22,7 +19,7 @@ e 10 000-plan done '"rejected"' >> $LEDGER
 [ "$(task_runs tasks/000-plan.md)" = 3 ] && ok "a rejected done claim does not reset the count" || bad "after rejection $(task_runs tasks/000-plan.md)"
 : > $LEDGER; [ "$(task_runs tasks/000-plan.md)" = 0 ] && ok "empty ledger: 0" || bad "empty ledger"
 
-plan() {  # plan <status> : a planning task that went through two GOAL.md changes, with a hand-over
+plan() {
   printf 'Status: %s\n# 000: Plan\n\n## Acceptance criteria\n- [x] PLAN.md\n\n## Notes\n- format\n\n' "$1"
   printf '## GOAL.md changed (2026-10-01 10:00)\nchange one\n```diff\n+first\n## not a heading inside the diff\n```\n\n'
   printf '## GOAL.md changed (2026-10-02 10:00)\nchange two\n```diff\n+second\n```\n\n## Hand-over\nnext: write PLAN.md\n'

@@ -33,9 +33,9 @@ CONF = json.load(open(os.environ.get("LAB_ARCHIVE_CONFIG", "/etc/lab-archive.jso
 ROOT = CONF.get("root", "/opt/lab-archive")
 HWTEMPS = CONF.get("hwtemps", "/var/log/hwtemps.csv")
 LOCAL = ZoneInfo(CONF.get("timezone", "America/Chicago"))
-SERVERS = CONF.get("servers", {})        # port -> {"gpu": name, "kind": "vllm"|"llama"}
-AGENT_GPU = CONF.get("agent_gpu", {})    # checkout suffix ("a", "b", ...; "solo" for a one-agent project) -> GPU name
-CACHE_V = 3                              # bump when what the cache holds changes: every upload is read again
+SERVERS = CONF.get("servers", {})
+AGENT_GPU = CONF.get("agent_gpu", {})
+CACHE_V = 3
 UTC = dt.timezone.utc
 
 
@@ -73,8 +73,6 @@ def ptime(s):
         return None
 
 
-# ------------------------------------------------------------------------------------------------ sample
-
 def metrics(port):
     text = urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=3).read().decode(errors="replace")
     want = {"vllm:generation_tokens_total": "gen_tokens", "vllm:prompt_tokens_total": "prompt_tokens",
@@ -110,8 +108,6 @@ def sample():
     with open(path, "a") as fh:
         fh.write("".join(l + "\n" for l in lines))
 
-
-# ------------------------------------------------------------------------------------------------ seal
 
 def hwtemps_rows(path=HWTEMPS):
     """(utc time, fields) for every row of the guard's log. Its times are naive local time, but the guard ran on UTC
@@ -160,14 +156,11 @@ def seal():
         os.chmod(path + ".tmp", 0o444)
         wdone(path)
         log(f"sealed hwtemps {d}: {len(rows)} rows")
-    # an upload cut off before ingest could clean up (the connection's process was killed)
     for p in glob.glob(f"{ROOT}/vm/*/.*.part"):
         if time.time() - os.path.getmtime(p) > 86400:
             os.unlink(p)
             log(f"removed leftover upload part {p}")
 
-
-# ------------------------------------------------------------------------------------------------ export: reading uploads
 
 SESSION_RE = re.compile(r"^([^/]+)/\.agent/sessions/(.+\.jsonl)$")
 ITER_RE = re.compile(r"(?:^|/)iter-(\d+)(?:\.jsonl|\.d/)")
@@ -239,15 +232,14 @@ def read_upload(path):
     out = {"v": CACHE_V, "sessions": {}, "links": {}, "ledgers": {}, "events": {}}
     p = subprocess.Popen(["zstd", "-dcq", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
-        # an upload that is not a whole tar (written on the VM: anything can arrive) yields what could be read
         with tarfile.open(fileobj=p.stdout, mode="r|") as tar:
             for ti in tar:
                 name = ti.name
                 if ti.issym():
                     m = SESSION_RE.match(name)
-                    if m and ITER_RE.search(name):   # sessions/iter-NNNN.jsonl -> the iteration's session file
+                    if m and ITER_RE.search(name):
                         c, lk = m.group(1), ti.linkname
-                        if os.path.isabs(lk):   # absolute on the VM: keep the part from the checkout on
+                        if os.path.isabs(lk):
                             i = lk.find(f"/{c}/.agent/")
                             tgt = lk[i + 1:] if i >= 0 else ""
                         else:
@@ -296,8 +288,6 @@ def uploads():
             merged[k].update(u[k])
     return merged
 
-
-# ------------------------------------------------------------------------------------------------ export: tables
 
 def split_checkout(c):
     """("frontpage", "a") for a team checkout, ("hollowdeep", "solo") for a one-agent project."""
@@ -389,7 +379,6 @@ def export():
     u = uploads()
     hw = hardware()
     ex = f"{ROOT}/export"
-    # session file -> iteration: links (sessions/iter-NNNN.jsonl symlinks), iter-NNNN names, else nearest start
     by_checkout = {}
     for path, s in u["sessions"].items():
         c = path.split("/", 1)[0]
@@ -426,7 +415,7 @@ def export():
                 if v and v[1] is not None:
                     ws.append(v[1])
                 m += dt.timedelta(minutes=1)
-            if ws:   # minutes without a reading are left out of the energy (a gap is not zero watts)
+            if ws:
                 wh, avg = round(sum(ws) / 60, 1), round(sum(ws) / len(ws))
         k = kind_of(r)
         sessions.append([project, agent, r.get("iter"), k, task_id(r.get("task")), r.get("task") or "", iso(st), iso(en),
@@ -459,7 +448,7 @@ def export():
         project, agent = split_checkout(c)
         gpu = AGENT_GPU.get(agent, "")
         for r in ledger:
-            try:   # one malformed row (written on the VM) costs only itself
+            try:
                 add_session(c, project, agent, gpu, r)
             except (TypeError, ValueError, AttributeError, OverflowError) as e:
                 log(f"WARNING: skipped a ledger row of {c} ({type(e).__name__}: {e})")
@@ -467,7 +456,6 @@ def export():
         w = csv.writer(fh); w.writerow(sess_head); w.writerows(sessions)
     wdone(f"{ex}/sessions.csv")
 
-    # team events, waits, and what the events add to tasks (claims, merges, hand-overs, takeovers, splits)
     ev_rows, wait_rows = [], []
     for c, evs in sorted(u["events"].items()):
         project = split_checkout(c)[0]
@@ -515,7 +503,6 @@ def export():
             w.writerow([iso(m), loc(m), gpu, v[0], v[1], v[2], v[3], round(v[1] / 60, 2) if v[1] is not None else ""])
     wdone(f"{ex}/hardware_minute.csv")
 
-    # model servers: counters -> tokens per minute (a counter that went down = the server restarted: that minute is blank)
     prev, rows = {}, []
     for p in sorted(glob.glob(f"{ROOT}/hw/servers/*.jsonl")):
         for r in jsonl(open(p)):

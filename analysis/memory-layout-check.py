@@ -58,7 +58,7 @@ def files(proj):
     same = os.path.exists(TEMPLATE) and open(os.path.join(proj, "AGENTS.md")).read() == open(TEMPLATE).read()
     say("PASS" if same else "WARN", "AGENTS.md is the installed template" if same else "AGENTS.md differs from the installed template")
     ga = os.path.join(proj, ".gitattributes")
-    if os.path.exists(ga) and "DECISIONS.md merge=union" in open(ga).read():   # a team checkout
+    if os.path.exists(ga) and "DECISIONS.md merge=union" in open(ga).read():
         say("PASS" if "PITFALLS.md merge=union" in open(ga).read() else "FAIL", "union merge rule for PITFALLS.md")
 
 
@@ -119,7 +119,7 @@ def logs(proj):
         it, task = r["iter"], r.get("task") or ""
         tid = (re.match(r"tasks/(\d+[a-z]*)-", task) or [None, ""])[1]
         h = git(proj, "log", "-1", "--format=%H", f"--grep=before iteration {it})", "--", "PROGRESS.md").strip() or \
-            git(proj, "log", "-1", "--format=%H", f"--before={r['start']}", "--", "PROGRESS.md").strip()   # unchanged: no commit
+            git(proj, "log", "-1", "--format=%H", f"--before={r['start']}", "--", "PROGRESS.md").strip()
         prog = git(proj, "show", f"{h}:PROGRESS.md") if h else ""
         journal = prog.split("## Your task's journal", 1)
         if len(journal) < 2:

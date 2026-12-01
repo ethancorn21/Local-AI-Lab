@@ -11,7 +11,7 @@ First run 2026-10-08 (frontpage, Oct 7 21:43 to Oct 8 19:44): see docs/experimen
 import json, re, sys, collections
 
 
-def jl(path):  # JSON lines, skipping a line cut short (the VM's disk filled on 2026-10-11)
+def jl(path):
     out = []
     for l in open(path):
         try:
@@ -29,8 +29,6 @@ WS = (W1 - W0).total_seconds()
 P = lambda s: datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(CDT)
 clip = lambda s, e: max(0.0, (min(e, W1) - max(s, W0)).total_seconds())
 CARD = {"a": 8080, "c": 8081, "b": 8082}
-# lifetime counters read 2026-10-08 19:43: seconds per generated token, seconds per prompt token (vLLM: all prompt tokens incl.
-# cache hits, matching the sampler's prompt_tokens; llama.cpp: uncached prompt tokens, matching its sampler field)
 LIFE = {8080: (38495.08 / 3591466, 9850.76 / 178416640), 8081: (56944.31 / 4837974, 13970.74 / 219270562),
         8082: (61091.3 / 1249330, 3126.27 / 1804670)}
 
@@ -61,7 +59,6 @@ for a, port in CARD.items():
     decode = gen_tok * LIFE[port][0] * WS / span
     prefill = (p1 - p0) * LIFE[port][1] * WS / span
     gen_day = gen_tok * 86400 / span
-    # sessions
     led = jl(f"{D}/fp/{a}/.agent/iterations.jsonl")
     sess = 0.0
     kinds = collections.Counter()
@@ -70,7 +67,6 @@ for a, port in CARD.items():
         c = clip(s, e)
         sess += c
         kinds[r.get("kind") or "build"] += c
-    # in-session non-model time by tool kind (per-session shares, scaled by the clipped share of each session)
     tool = collections.Counter()
     est_model = 0.0
     for r in turns[a]:
@@ -80,7 +76,6 @@ for a, port in CARD.items():
         for k, v in r["tool"].items():
             tool[k] += v * f
         tool["harness gaps"] += r["gap"] * f
-    # waits
     waits = 0.0; open_t = None
     for e in sorted((x for x in ev if x["agent"] == a or x["event"] == "stop"), key=lambda x: P(x["time"])):
         t = P(e["time"])
@@ -92,7 +87,6 @@ for a, port in CARD.items():
             open_t = t
     if open_t is not None:
         waits += clip(open_t, W1)
-    # driver oracle: session end -> verified done -> merged into main (loop.log)
     ends = {r["iter"]: P(r["end"]) for r in led}
     oracle = 0.0; cur = None; ver = None; base = 0.0; it_t = None
     for line in open(f"{D}/fp/{a}/.agent/loop.log", errors="replace"):
@@ -103,7 +97,7 @@ for a, port in CARD.items():
         mi = re.match(r"iteration (\d+): ", msg)
         if mi:
             cur = int(mi.group(1)); ver = None; it_t = t; continue
-        if msg.startswith("baseline for") and it_t is not None:   # full suite before a task's first session
+        if msg.startswith("baseline for") and it_t is not None:
             base += clip(it_t, t); it_t = None
         if msg.startswith("verified done") and cur in ends:
             oracle += clip(ends[cur], t); ver = t

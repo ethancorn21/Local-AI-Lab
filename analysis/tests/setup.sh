@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# builds the test project in $1 and the scenario
 set -e
 rm -rf "$1"; mkdir -p "$1"/{tasks,src,.stub,.agent}; cd "$1"; git init -q; git config user.email t@t; git config user.name t
 printf '.agent/\n.stub/\n' > .gitignore
@@ -13,7 +12,6 @@ echo "ok 99 - always fine"; exit $fail
 T
 echo "old red" > failing.txt
 codemap-gen --init . || [ $? -eq 3 ]; git add -A; git commit -qm init
-# --- scenario: one file per agent session ---
 cat > .stub/1.sh <<'S'
 # splits 001 into 001a/001b but FORGETS to set the parent to split (leaves it in-progress)
 sed -i '1s/.*/Status: in-progress/' tasks/001-alpha.md
@@ -53,9 +51,7 @@ S
 cat > .stub/7.sh <<'S'
 [ "$TASK" = tasks/002-beta.md ] || { echo "WRONG TASK $TASK" >&2; exit 1; }
 S
-# ledger history: 5 earlier sessions on 002, to trigger the split nudge
 for k in 1 2 3 4 5; do echo '{"task":"tasks/002-beta.md","iter":0}' >> .agent/iterations.jsonl; done
-# --- sibling-reds case: 002 split into 002a (agent), whose cutover breaks two tests and splits the fixes
 cat > .stub/8.sh <<'S'
 printf 'Status: open\n# 002a: cutover\n- [ ] cutover done\n' > tasks/002a-cutover.md
 printf 'Status: split\n# 002: Beta\n\n## Acceptance criteria\n- [ ] beta works\n' > tasks/002-beta.md

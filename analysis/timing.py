@@ -44,7 +44,7 @@ for it in iters:
                 tot["tool_test"] += d; test_runs += 1; test_secs.append(d)
             else:
                 tot["tool_other"] += d
-            last_asst_t = t  # parallel results: count only the increment
+            last_asst_t = t
         prev_t = t
 S = tot["sessions"]; wall = sum(sess_wall)
 print(f"vLLM-era sessions: {S} (iters {min(iters)}-{max(iters)}), turns {tot['turns']}, median session {st.median(sess_wall)/60:.1f} min")

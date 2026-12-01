@@ -17,8 +17,6 @@ def cat(r):
     if re.search(r"\b000 held|no open tasks", r): return "planning"
     if re.search(r"\b999 held", r): return "goal check"
     return "deps/claims/size"
-# waits per agent by reason category. A wait ends at wait_end, or (loop stopped or restarted: no wait_end) at the
-# agent's next event of any kind, or at the team's stop event.
 wait = {}; open_w = {}
 def close(a, t):
     t0, r = open_w.pop(a); c = cat(r); wait.setdefault(a, {}).setdefault(c, 0); wait[a][c] += max(0, (t - t0).total_seconds())
@@ -32,7 +30,6 @@ for e in ev:
     if a in open_w: close(a, t)
     if e["event"] == "wait_start": open_w[a] = (t, e["detail"])
 for a in list(open_w): close(a, now)
-# sessions per agent by kind
 sess = {}
 for a in IDS:
     for l in open(f"{M}.{a}/.agent/iterations.jsonl"):
@@ -41,7 +38,6 @@ for a in IDS:
         k = "prep" if r.get("kind") == "prep" else "plan" if "/000-" in r["task"] else "goal check" if "/999-" in r["task"] else "build"
         s = sess.setdefault(a, {}).setdefault(k, [0, 0]); s[0] += 1; s[1] += (P(r["end"]) - P(r["start"])).total_seconds()
         sess[a].setdefault("_first", P(r["start"])); sess[a]["_first"] = min(sess[a]["_first"], P(r["start"]))
-# planning episodes: 000 claim -> 000 merge/release
 eps, cur = [], None
 for e in ev:
     if "/000-" not in e.get("task", ""): continue

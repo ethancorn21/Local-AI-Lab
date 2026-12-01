@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# test_team_bottleneck_e2e.sh [DRIVER_DIR] : idle agents attack the bottleneck, end to end: two stub agents, real loops
-# (about 3-6 minutes). frontpage 2026-10-07: agent a built 234 for 90 minutes while c and b had nothing to build, and
-# 236 waited for parts (259-262) its split had named but never written. Run on the VM.
-#   001  one agent builds it for ~90 s (Stub-sleep); its second box can go to another agent (Stub-carve): the idle agent
-#        carves it out as a part while the holder works, builds the part, and the holder leaves that box and file alone
-#        (the driver's message in its inbox); after its session the box shows as moved; 002, which waited for 001, waits
-#        for the part too
-#   003  names a part, 009, that has no task file: the agent that takes 003 writes 009 first; both get built
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 DRIVER=${1:-$HERE/../../harness/driver}
@@ -40,7 +32,6 @@ agent-team status bn | sed 's/^/     /' | head -14
 [ -f "$PR/bn/.agent/team/STOP" ] && ! running bn && ok "finished (goal check ran, both loops stopped)" || { bad "did not finish"; agent-team stop bn --now > /dev/null; }
 nd=$(for f in "$PR/bn"/tasks/[0-9]*.md; do head -1 "$f"; done | grep -vc 'Status: done'); [ "$nd" -eq 0 ] && ok "every task done in main" || bad "$nd task(s) not done in main"
 
-# --- the carve ---
 holder=$(evj claim | grep '/001-big' | head -1 | jq -r .agent)
 pub=$(evj carve_published | head -1)
 carver=$(jq -r .agent <<<"$pub" 2>/dev/null); part=$(jq -r .detail <<<"$pub" 2>/dev/null | sed -n 's/^parts \([0-9]*\);.*/\1/p')
@@ -61,7 +52,6 @@ s2=$(evj claim | grep '/002-after' | head -1 | jq -r .time); pm2=$(evj merge | g
 grep -q 'CARVED: while you worked' "$PR/bn.$holder/.agent/stub-prompts.txt" 2>/dev/null || [ "$(evj claim | grep -c '/001-big')" = 1 ] \
   && ok "(001 took one session: no CARVED note needed, or the next prompt had it)" || bad "a later 001 session got no CARVED note"
 
-# --- the parts never written ---
 pmiss=$(evj parts_missing | head -1)
 [ "$(jq -r .detail <<<"$pmiss")" = 009 ] && ok "003's session was told to write 009 first ($(jq -r .agent <<<"$pmiss"))" || bad "parts_missing: '$pmiss'"
 [ "$(head -1 "$(compgen -G "$PR/bn/tasks/009-*.md" | head -1)" 2>/dev/null)" = "Status: done" ] && [ -e "$PR/bn/src/part009" ] && [ -e "$PR/bn/src/parent" ] \

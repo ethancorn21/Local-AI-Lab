@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# setup.sh ARM... : fresh copies of type1-triage at the start of task 004 (streaming windower), one per arm, for the
-# thinking-effort A/B (xhigh vs medium). Later tasks are removed so each arm stops when 004 is verified done, and 004
-# gets a fixed interface paragraph (same for every arm) so the hidden grader can call the result.
 set -euo pipefail
 START=56a50bd
 LIVE=$HOME/projects/type1-triage

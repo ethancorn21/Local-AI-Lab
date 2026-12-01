@@ -1,12 +1,8 @@
 #!/usr/bin/env bash
-# test_single_regression.sh OLD_DRIVER_DIR NEW_DRIVER_DIR : the single-agent stub scenario (setup.sh: subtasks, a
-# rejected done claim, a dropped criterion, a proposal, an agent task, the sibling-reds ratchet, PAUSE) run with two
-# driver versions; the loop logs and git histories must match once timestamps and harness ids are removed.
-# Use it after any driver change that is meant to leave single-agent projects unchanged (e.g. team mode).
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-run() {  # run <name> <driver dir>
+run() {
   local H=$T/$1/home P=$T/$1/proj
   mkdir -p "$H/bin" "$H/.npm-global/bin" "$H/.agent-kit"
   for f in agent-loop task-audit codemap-gen decisions-archive; do cp "$2/$f" "$H/bin/"; done

@@ -30,7 +30,6 @@ for a in "abc":
     for line in open(f"{D}/fp/{a}/.agent/loop.log", errors="replace"):
         m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (.*)", line)
         if m: lines.append((datetime.fromisoformat(m.group(1)).replace(tzinfo=CDT), m.group(2)))
-    # timeline of states, one second resolution is overkill: walk intervals
     tot = collections.Counter(); st = "other driver"; prev = W0
     pts = [(t, m) for t, m in lines if W0 <= t <= W1] + [(W1, "")]
     segs = []

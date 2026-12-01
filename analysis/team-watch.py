@@ -28,10 +28,8 @@ def once(key, line):
 
 ALERT = {"merge_conflict", "sync_conflict", "sync_reset", "post_merge_fail", "deps_deadlock", "stale_claim", "dup_task_id", "merge_failed", "stalled"}
 planning_only = lambda d: all(x.strip().startswith("000 ") for x in d.split(";") if x.strip())
-# Held up by the other agent = there is work, but it waits for a dependency or overlaps the other agent's files.
-# Waiting while the only open tasks are held by others (end of the queue, or planning) is expected, not blocking.
 blocked = lambda d: "waits for" in d or "touches the same files" in d
-start_of = {}   # agent -> detail of its latest wait_start (a wait that began while 000 was planned is expected)
+start_of = {}
 for e in ev[:st["n"]]:
     if e["event"] in ("wait_start", "wait_reason"):
         start_of[e["agent"]] = e["detail"]
@@ -44,20 +42,20 @@ for e in ev[st["n"]:]:
     elif e["event"] == "merge":
         out.append(f"info {when} agent {e['agent']} merged {e['task']}")
     elif e["event"] == "wait_end" and int(e["detail"] or 0) >= 900:
-        kind = "info"   # a blocked stretch was already alerted while it lasted ("held up"); its end is news, not an alarm
+        kind = "info"
         out.append(f"{kind} {when} agent {e['agent']} waited {int(e['detail']) // 60} min before taking {e['task']} "
                    f"(waiting since: {start_of.get(e['agent'], '?')[:160]})")
 st["n"] = len(ev)
 
 waiting = {}
 for e in ev:
-    if e["event"] in ("wait_start", "wait_reason"):   # a changed reason counts from the moment it changed
+    if e["event"] in ("wait_start", "wait_reason"):
         waiting[e["agent"]] = e
-    elif e["event"] in ("wait_end", "claim"):   # a claim also ends a wait (a loop killed mid-wait never logs wait_end)
+    elif e["event"] in ("wait_end", "claim"):
         waiting.pop(e["agent"], None)
 for a, e in waiting.items():
     mins = (time.time() - datetime.fromisoformat(e["time"]).timestamp()) / 60
-    claims = sum(1 for x in ev if x["agent"] == a and x["event"] == "claim")   # one alert per idle stretch, not per reason change
+    claims = sum(1 for x in ev if x["agent"] == a and x["event"] == "claim")
     if mins >= 20 and blocked(e["detail"]):
         once(f"held:{a}:{claims}", f"ALERT agent {a} has been held up {mins:.0f} min: {e['detail'][:240]}")
     elif mins >= 20 and not planning_only(e["detail"]):

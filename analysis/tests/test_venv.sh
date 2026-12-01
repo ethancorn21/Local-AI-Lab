@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# test_venv.sh DRIVER : the driver's virtualenv handling (ensure_venv, pick_test_cmd), against real PyPI (~30 s).
-# 1 a requirements.txt with a pinned version and its real hash builds .venv and the tests run with .venv/bin/python;
-# 2 an unchanged requirements.txt does not rebuild it; 3 a wrong hash fails the install, leaves no .venv (tests fall
-# back to the system python) and writes exactly one note into DECISIONS.md, however often it is retried.
-# The package must not be installed system-wide: .venv sees the system packages, and pip takes an installed one as
-# satisfied without downloading it (so without a hash check; apt packages are signed by apt instead).
 set -u
 DRIVER=${1:-$HOME/bin/agent-loop}
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

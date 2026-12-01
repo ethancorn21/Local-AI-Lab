@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# test_pitfalls_sync.sh [DRIVER_DIR] : pitfalls-sync and decisions-archive --show, the PITFALLS.md memory layout.
-# pitfalls-sync does nothing without PITFALLS.md; moves PITFALL/LESSON entries out of DECISIONS.md into Unsorted with
-# their text unchanged (a fenced "## " line stays inside its entry); regenerates the contents block (counts,
-# subsections, entries lacking Where:/Symptom:); is idempotent; repairs a contents block doubled by a union merge;
-# brings back a deleted fixed section. --show prints a task's own entries (a subtask's parent's too), cuts a long
-# entry with the grep that finds it, leaves out PITFALLs and other tasks, and adds the newest 3 driver notes.
 set -u
 D=$(cd "${1:-$HOME/bin}" && pwd)
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -48,7 +42,6 @@ grep -q "^- Unsorted (2) - moved here from DECISIONS.md" PITFALLS.md && grep -q 
 $SYNC . ; rc=$?
 [ $rc -eq 0 ] && ok "second run: nothing to change (rc 0)" || bad "second run rc $rc"
 
-# an agent files an entry with its keys under a library subsection
 python3 - <<'PY'
 t = open("PITFALLS.md").read()
 t = t.replace("## This codebase", "### gunicorn\n\n#### Arbiter keeps WORKERS as a class attribute\nWhere: tests/service_boot.py, gunicorn 20.1.0\nSymptom: a second boot hangs\nshared by every instance\n\n## This codebase", 1)
@@ -58,7 +51,6 @@ $SYNC . > /dev/null
 grep -q "^- Libraries and frameworks (1): gunicorn 1" PITFALLS.md && grep -q "^2 entries lack" PITFALLS.md \
   && ok "contents: subsection counted, keyed entry not flagged" || bad "subsection count wrong"
 
-# a union merge of two agents' copies doubles lines inside the block
 python3 - <<'PY'
 t = open("PITFALLS.md").read()
 a, b = t.index("<!-- contents:start"), t.index("<!-- contents:end -->") + len("<!-- contents:end -->")
@@ -67,7 +59,6 @@ PY
 $SYNC . > /dev/null
 [ "$(grep -c 'contents:start' PITFALLS.md)" -eq 1 ] && ! grep -q "stale" PITFALLS.md && ok "doubled contents block repaired" || bad "contents block not repaired"
 
-# a deleted fixed section comes back
 python3 - <<'PY'
 t = open("PITFALLS.md").read()
 a = t.index("## This machine and its environment"); b = t.index("## Libraries and frameworks")
@@ -77,18 +68,15 @@ $SYNC . > /dev/null
 grep -q "^## This machine and its environment" PITFALLS.md && [ "$(grep -c '^#### ' PITFALLS.md)" -eq 3 ] \
   && ok "deleted fixed section back, entries intact (3)" || bad "fixed section / entries wrong"
 
-# a team merge brings back an entry PITFALLS.md already has: it only leaves DECISIONS.md
 n0=$(grep -c '^#### ' PITFALLS.md)
 printf '\n## 2026-10-02 000 PITFALL: pip is blocked\nuse apt\n' >> DECISIONS.md
 $SYNC . > /dev/null
 ! grep -q "PITFALL: pip is blocked" DECISIONS.md && [ "$(grep -c '^#### ' PITFALLS.md)" -eq "$n0" ] \
   && ok "merged-back copy: removed from DECISIONS.md, not added twice" || bad "merged-back copy duplicated"
-# the same heading with a different body is still moved (nothing is lost)
 printf '\n## 2026-10-02 000 PITFALL: pip is blocked\nuse apt, or the project venv\n' >> DECISIONS.md
 $SYNC . > /dev/null
 [ "$(grep -c '^#### 2026-10-02 000 PITFALL: pip is blocked' PITFALLS.md)" -eq 2 ] && grep -q "or the project venv" PITFALLS.md \
   && ok "same heading, new body: moved" || bad "changed entry lost"
-# an entry an agent deleted (git history) and a merge brought back is not added again
 git init -q . && git -c user.email=t@t -c user.name=t add -A && git -c user.email=t@t -c user.name=t commit -qm base
 python3 - <<'PY'
 t = open("PITFALLS.md").read()
@@ -102,7 +90,6 @@ $SYNC . > /dev/null
 ! grep -q "LESSON: sqlite" DECISIONS.md && ! grep -q "LESSON: sqlite" PITFALLS.md && [ "$(grep -c '^#### ' PITFALLS.md)" -eq "$n1" ] \
   && ok "entry deleted by an agent, brought back by a merge: not added again" || bad "deleted entry came back"
 
-# --show: the task's own journal for PROGRESS.md
 $ARCH --show 004a 004 > show.txt
 grep -q "^### 2026-10-02 004 DECISION: store api" show.txt && grep -q "^### 2026-10-03 004a DECISION: part one" show.txt \
   && ok "--show: own and parent's entries, headings one level down" || bad "--show own entries missing"

@@ -61,7 +61,7 @@ def snapshot():
         disp = [l.rstrip() for l in screen.display]
         return hist, disp, screen.lines, screen.columns
 FAIL = []
-STATUS = re.compile(r"^ (plan|e2e explore theme) \|")   # the status bar starts with the task name
+STATUS = re.compile(r"^ (plan|e2e explore theme) \|")
 def check(cond, msg):
     print(("PASS " if cond else "FAIL ") + msg)
     if not cond:
@@ -83,7 +83,7 @@ def footer_ok(tag, activity_re=None):
 
 def feed(f, lines, rate=4000):
     for i, l in enumerate(lines):
-        if len(l) > 8192:   # a big event written in two parts, as a long write lands page by page
+        if len(l) > 8192:
             f.write(l[: len(l) // 2]); f.flush(); time.sleep(0.03)
             f.write(l[len(l) // 2:]); f.flush()
         else:
@@ -94,7 +94,6 @@ def feed(f, lines, rate=4000):
 
 time.sleep(2.0)
 footer_ok("after replay")
-# live: a thinking block streams; Ctrl-T hides then shows thinking mid-stream
 mid = len(SESS) // 3
 feed(f1, SESS[1500:mid])
 logl("WARNING: DECISIONS.md is 94 KB, over Pi's 50 KB single-read limit")
@@ -102,13 +101,11 @@ os.write(fd, b"\x14"); time.sleep(0.3); os.write(fd, b"\x14")
 feed(f1, SESS[mid:])
 time.sleep(1.0)
 footer_ok("end of session 1")
-# between sessions
 pi_proc.kill(); os.remove(PROJ + "/.agent/pi.pid")
 logl("no agent commit (4/5)")
 logl("decisions archive synced (after iteration 1)")
 time.sleep(2.0)
 footer_ok("between sessions", r"between sessions · decisions archive synced")
-# session 2, with a resize in the middle (taller and wider: pyte does not re-wrap, so no narrowing here)
 pi_proc = subprocess.Popen(["sleep", "1000"]); pidfile("pi.pid", pi_proc)
 logl("iteration 2: tasks/221-e2e-explore-theme.md (harness abc)")
 f2 = open(PROJ + "/.agent/sessions/iter-0002.jsonl", "w", buffering=1)
@@ -120,17 +117,14 @@ time.sleep(1.5)
 feed(f2, SESS[3000:6000])
 time.sleep(1.0)
 footer_ok("after resize")
-# typing shows on the message line
 os.write(fd, b"hello agent"); time.sleep(0.5)
 hist, disp, rows, cols = snapshot()
 check(any(l.startswith("› hello agent") for l in disp), "typed text on the message line")
 os.write(fd, b"\x15"); time.sleep(0.3)
-# loop stopped
 loop_proc.kill(); loop_proc.wait(); pi_proc.kill(); os.remove(PROJ + "/.agent/pi.pid")
 time.sleep(2.0)
 footer_ok("loop stopped", r"■ loop stopped")
 
-# transcript checks
 hist, disp, rows, cols = snapshot()
 text = "\n".join(hist + disp)
 found = list(re.finditer(r"── \d\d:\d\d · (plan|e2e explore theme) ", text))
@@ -139,7 +133,6 @@ check(names == ["plan", "e2e explore theme"], f"session headers (start time · t
 check("◆" in text and "WARNING: DECISIONS.md is 94 KB" in text and "no agent commit (4/5)" in text, "loop lines shown")
 check(not re.search(r"◆ \d\d:\d\d:\d\d iteration \d+:", text), "iteration lines left to the session header")
 check("(thinking hidden)" in text and "(thinking shown)" in text, "thinking toggle notes shown")
-# every tool header of session 1, in order (same as a plain replay of the same events)
 plain = subprocess.run([PY, PI_LIVE], input="".join(SESS), capture_output=True, text=True).stdout
 want = [l.strip() for l in plain.splitlines() if l.startswith("⏺ ") and "(" in l]
 s1 = text[heads[0]:heads[1]]
@@ -152,7 +145,6 @@ for h in want:
     else:
         pos = i
 check(not missing, f"session 1: all {len(want)} tool headers present and in order (missing {missing[:3]})")
-# thinking text of session 1 complete (whitespace-insensitive), ignoring the toggled stretch
 thinks, cur = [], ""
 for l in SESS:
     e = json.loads(l)
@@ -163,7 +155,6 @@ for l in SESS:
         thinks.append(cur); cur = ""
 ok = sum(1 for t in thinks if re.sub(r"\s+", "", t)[:400] in flat)
 check(ok >= len(thinks) - 1, f"session 1: thinking blocks shown {ok}/{len(thinks)} (one may be cut by the toggle)")
-# quit
 os.write(fd, b"\x03"); time.sleep(1.0)
 try:
     wpid, st = os.waitpid(pid, os.WNOHANG)

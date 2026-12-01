@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# test_decisions_cap.sh ARCHIVER : decisions-archive keeps an open task's newest 3 entries and archives the rest
-# (finished tasks: all; PITFALL/LESSON and untagged entries: never; a task id without a task file: untouched), never
-# loses or duplicates an entry, is idempotent, and gives a reopened task back only its newest entries. Also the old
-# sentinel bug: archived entries of task 999 (the goal check) must survive the next run.
 set -u
 ARCH=${1:-$HOME/bin/decisions-archive}
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

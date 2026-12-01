@@ -33,9 +33,6 @@ import tempfile
 from collections import Counter, defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# Model arm (2026-10-01): AB_ARMS = the two arms to pair (first one counts +1; default xhigh,medium), AB_JUDGE = the
-# judge directory under hidden/ (default judge), AB_TAG = the VM-side packets/summary suffix, AB_REUSE = another judge
-# directory whose spec/code verdicts are copied for byte-identical packets (no re-judging of unchanged runs).
 J = f"{HERE}/hidden/" + os.environ.get("AB_JUDGE", "judge")
 ARMS = os.environ.get("AB_ARMS", "xhigh,medium").split(",")
 TAG = os.environ.get("AB_TAG", "")
@@ -55,7 +52,7 @@ def claude(prompt):
                             "--system-prompt", SYSTEM], input=prompt, capture_output=True, text=True, cwd=cwd, timeout=3600)
     try:
         d = json.loads(p.stdout)
-        if d.get("api_error_status") == 429:   # subscription limit: stop instead of failing every remaining call; rerun resumes
+        if d.get("api_error_status") == 429:
             sys.exit(f"RATE_LIMITED: {d.get('result')}")
         out = json.loads(re.search(r"\{.*\}", d["result"], re.S).group(0))
         out["_meta"] = {"usage": d.get("usage"), "cost_usd_equiv": d.get("total_cost_usd"), "model": list((d.get("modelUsage") or {}).keys())}
@@ -140,7 +137,6 @@ Reply with only JSON: {{"correctness_risk": "...", "readability": "...", "design
 SPLIT = "# The developer's code and tests (final state)"
 
 
-# ---------- building prompts ----------
 def spec_prompt(task, packet):
     key = answers(task)
     flaws = "\n".join(f"- {f['id']} ({f['type']}, {f['where']}): {f['description']} The author's resolution, "
@@ -186,7 +182,6 @@ def save(path, obj):
     json.dump(obj, open(path, "w"), indent=1)
 
 
-# ---------- commands ----------
 def pull():
     os.makedirs(J, exist_ok=True)
     data = subprocess.run(["ssh", "harnessvm", f"sudo tar -C /home/claude/ab-effort2-kit -czf - packets{TAG} results/summary{TAG}.json"], capture_output=True, check=True).stdout
@@ -197,7 +192,7 @@ def pull():
         os.replace(f"{J}/results/summary{TAG}.json", f"{J}/results/summary.json")
     files = [f for f in os.listdir(f"{J}/packets") if f.endswith(".md")]
     print(f"{len(files)} packet files in {J}/packets")
-    for f in sorted(files):   # blinding check: effort words must not reach the judge
+    for f in sorted(files):
         t = open(f"{J}/packets/{f}").read()
         hits = re.findall(r".{0,50}(?:\bxhigh\b|THINKING|--thinking|qwen3\.[68]|\b35b\b|\ba3b\b|llama5060|5060|\b808[02]\b).{0,50}", t, re.I)
         med = re.findall(r".{0,40}\bmedium\b.{0,40}", t)
@@ -358,8 +353,6 @@ def report():
               f"false alarms on clean controls: {sum(d['control_false_alarms'])} in {len(d['control_runs'])} runs",
               "- per flaw: " + "; ".join(f"{k.split(':', 1)[1]} {dict(Counter(v))}" for k, v in sorted(d.items()) if k.startswith("flaw:")),
               "- code rubric means: " + ", ".join(f"{k.split(':', 1)[1]} {statistics.mean(v):.2f} (n={len(v)})" for k, v in sorted(d.items()) if k.startswith("code:")), ""]
-    # Both orders of a pair are one comparison, not two independent ones: each pair's winner is the effort that won
-    # more of its two verdicts (a 1-1 split or two ties is a tie), and the sign test runs over pairs.
     verdicts, net = defaultdict(Counter), defaultdict(lambda: defaultdict(int))
     for f in sorted(os.listdir(f"{J}/out")):
         if f.startswith("pair-"):
@@ -380,7 +373,7 @@ def report():
             L.append(f"| {kind} | {dim} | {c[a0]} | {c[a1]} | {c['tie']} | "
                      f"{binom_two_sided(min(c[a0], c[a1]), c[a0] + c[a1])} | {w[a0]} / {w[a1]} / {w['tie']} |")
         L.append("")
-    if os.path.exists(f"{J}/results/summary.json"):   # flaw BEHAVIOUR comes from the hidden checks, not the judge
+    if os.path.exists(f"{J}/results/summary.json"):
         rows = {r["id"]: r for r in json.load(open(f"{J}/results/summary.json"))["rows"]}
         beh = defaultdict(lambda: defaultdict(list))
         for anon, k in key.items():
