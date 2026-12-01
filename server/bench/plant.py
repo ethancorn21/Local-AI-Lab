@@ -24,12 +24,12 @@ KIND = {"<": "boundary", "<=": "boundary", ">": "boundary", ">=": "boundary", "=
 def candidates(src):
     """(line, col, old, new, kind, function) for every token a bug can be planted at."""
     tree = ast.parse(src)
-    owner = {}   # line -> innermost function body it is in
+    owner = {}
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
             first = node.body[0]
             start = first.end_lineno + 1 if isinstance(first, ast.Expr) and isinstance(getattr(first, "value", None), ast.Constant) \
-                and isinstance(first.value.value, str) else first.lineno   # skip the docstring
+                and isinstance(first.value.value, str) else first.lineno
             for ln in range(start, node.end_lineno + 1):
                 if ln not in owner or owner[ln][1] > node.end_lineno - node.lineno:
                     owner[ln] = (f"{node.name}@{node.lineno}", node.end_lineno - node.lineno)

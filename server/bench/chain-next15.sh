@@ -1,19 +1,8 @@
 #!/bin/bash
-# Takes over from chain-next14 (10-22) once its running scout run ends (a3b-awq, 100 scouts rolling, the first of its
-# grid). Two holes the first two grids showed:
-#  - The grid spent its three repeats on rolling context, and rolling lost on both models done: the 4B found 17-19
-#    rolling against 26 keeping its reads, the A3B 25-28 against 42, and rolling runs take longer (the A3B 176-180 min
-#    against 113: a dropped read changes the prompt mid-conversation, so the rest is read again). The best setting had
-#    one run each. Here it gets three on every small model, and rolling one run on the models still to do.
-#  - The 27B's 8 big scouts ran on w4-27b-tp2, MTP with dense prefix-cache checkpoints, which stall past 6 long
-#    conversations (chain-next12). Main is w4-27b-tp2m1r4080 now; its 8 scouts run there, thinking off and on three
-#    times each (the first pair, 13 and 19 found, was the cleanest per hour of any swarm), rolling once each.
-#    The 27B as a swarm stays on -tp2b (batch mode: no drafter, so no dense checkpoints). The 27B's checks run on main.
-# usage (on the box, in /opt/llm/sweep): setsid nohup ./chain-next15.sh <chain-next14 pid> <its bench-phase pid> <scout.py pid> &
 cd /opt/llm/sweep
 exec >> results/chain.log 2>&1
 [ -n "$3" ] || { echo "chain-next15: needs chain-next14's pid, its bench-phase's and the running scout.py's"; exit 1; }
-kill -STOP "$1" "$2"   # neither goes on to the next run; the running scout run finishes
+kill -STOP "$1" "$2"
 while ps -o stat= -p "$3" | grep -qv Z; do sleep 30; done
 kill -KILL "$2" "$1"
 echo "=== $(date -Is) chain-next15: took over from chain-next14 after a3b-awq's first 100-scout rolling run"

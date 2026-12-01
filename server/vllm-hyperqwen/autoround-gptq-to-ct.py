@@ -21,11 +21,11 @@ from safetensors.torch import save_file
 SHIFTS = torch.arange(0, 32, 4, dtype=torch.int32)
 
 
-def unpack_in(qweight):   # [in/8, out] int32 -> [in, out], nibbles low first along the input dim
+def unpack_in(qweight):
     return ((qweight.unsqueeze(1) >> SHIFTS.view(1, 8, 1)) & 0xF).reshape(-1, qweight.shape[1])
 
 
-def unpack_out(qzeros):   # [groups, out/8] int32 -> [groups, out], nibbles low first along the output dim
+def unpack_out(qzeros):
     return ((qzeros.unsqueeze(2) >> SHIFTS.view(1, 1, 8)) & 0xF).reshape(qzeros.shape[0], -1)
 
 
@@ -33,22 +33,21 @@ def convert(f, prefix):
     qw = f.get_tensor(prefix + ".qweight")
     qz = f.get_tensor(prefix + ".qzeros")
     sc = f.get_tensor(prefix + ".scales")
-    q = unpack_in(qw)                                   # [in, out], 0..15
+    q = unpack_in(qw)
     z = unpack_out(qz)
-    # symmetric int4: the zero point is 8 by definition; gptq v1 stores it minus one (7), v2 as is (8)
     zs = z.unique().tolist()
     if len(zs) != 1 or zs[0] not in (7, 8):
         sys.exit(f"{prefix}: zero points {zs[:8]} are not one symmetric constant; not a sym checkpoint")
     n_in, n_out = q.shape
     if sc.shape != (n_in // 128, n_out):
         sys.exit(f"{prefix}: scales {tuple(sc.shape)} do not match group-128 of {n_out}x{n_in}")
-    signed = (q.to(torch.int16) - 8).to(torch.int8).t().contiguous()   # [out, in], -8..7
+    signed = (q.to(torch.int16) - 8).to(torch.int8).t().contiguous()
     packed = pack_to_int32(signed, 4)
     back = unpack_from_int32(packed, 4, torch.Size([n_out, n_in]))
     if not torch.equal(back.to(torch.int8), signed):
         sys.exit(f"{prefix}: repack does not round-trip")
     return {prefix + ".weight_packed": packed,
-            prefix + ".weight_scale": sc.t().contiguous(),            # [out, in/128], dtype kept (fp16)
+            prefix + ".weight_scale": sc.t().contiguous(),
             prefix + ".weight_shape": torch.tensor([n_out, n_in], dtype=torch.int64)}
 
 

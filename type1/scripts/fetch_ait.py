@@ -34,7 +34,7 @@ def extract(z, info, dest, tb):
         try:
             z.extract(info, dest)
             return True
-        except Exception as e:  # 429 and network hiccups: back off, then retry the member
+        except Exception as e:
             wait = 30 * (attempt + 1)
             print(f"{tb} retry {attempt + 1} in {wait}s {info.filename}: {str(e)[:60]}", flush=True)
             time.sleep(wait)

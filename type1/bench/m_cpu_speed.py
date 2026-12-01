@@ -7,7 +7,6 @@ os.environ["CUDA_VISIBLE_DEVICES"] = ""
 os.environ.setdefault("HF_HOME", "/opt/llm/type1/hf")
 os.environ["HF_HUB_OFFLINE"] = "1"
 import argparse, glob, json, random, sys, time
-# fla / causal_conv1d are Triton/CUDA-only; hide them so transformers takes the torch path for the DeltaNet layers
 sys.modules["fla"] = sys.modules["causal_conv1d"] = None
 import numpy as np
 import torch
@@ -74,7 +73,6 @@ def main():
     a = ap.parse_args()
     cfg = json.load(open(f"{C.ROOT}/models/qwen35_0.8b_lora_saved/type1.json"))
 
-    # test_core exactly as splits() builds it, without loading the train/val testbeds
     test = [r for r in map(json.loads, open(C.DATA)) if r["testbed"] in C.TEST]
     core = C._cap(test, C.group_key, 150, 7)
     gpu_p = np.load(f"{C.RESULTS}/{cfg['name']}.scores.npz")["test_core"]
@@ -87,7 +85,7 @@ def main():
     load_s = time.perf_counter() - t
     core_lens = [len(tok(r["text"])["input_ids"]) for r in random.Random(1).sample(core, 1000)]
     torch.set_num_threads(max(int(x) for x in a.threads.split(",")))
-    run(model, tok, rows[:2], 1, cfg["max_len"], a.max_temp, [0.0])  # warm-up
+    run(model, tok, rows[:2], 1, cfg["max_len"], a.max_temp, [0.0])
 
     res, logits, peak = [], None, [hottest_core()]
     try:

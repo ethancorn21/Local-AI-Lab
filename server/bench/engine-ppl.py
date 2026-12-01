@@ -19,7 +19,7 @@ def logprobs_vllm(url, model, ids):
     with urllib.request.urlopen(req, timeout=900) as r:
         pl = json.load(r)["choices"][0]["prompt_logprobs"]
     out = []
-    for pos, entry in enumerate(pl):          # entry: {token_id: {"logprob": x, ...}, ...} or None at position 0
+    for pos, entry in enumerate(pl):
         if entry is None:
             out.append(None); continue
         want = str(ids[pos])
@@ -38,7 +38,7 @@ def main():
                          "context 4096 / stride 2048, every token after the first scored once (ninfer-perplexity)")
     a = ap.parse_args()
     ids = json.load(open(a.tokens))
-    windows = []  # (start, end, first scored position)
+    windows = []
     if a.protocol == "llama":
         assert len(ids) >= CTX * CHUNKS, f"need {CTX * CHUNKS} tokens, have {len(ids)}"
         windows = [(c * CTX, (c + 1) * CTX, c * CTX + CTX // 2) for c in range(CHUNKS)]

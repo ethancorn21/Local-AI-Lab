@@ -43,7 +43,7 @@ def batches(rows, tok, max_len, bs, shuffle):
     idx = list(range(len(rows)))
     if shuffle:
         random.shuffle(idx)
-    else:   # sort by length so padding is small
+    else:
         idx.sort(key=lambda i: len(rows[i]["text"]))
     for i in range(0, len(idx), bs):
         chunk = [rows[j] for j in idx[i:i + bs]]
@@ -126,7 +126,7 @@ def main():
                 vl = logits_for(model, tok, va, a.max_len, a.batch)
                 loss_va = F.cross_entropy(torch.tensor(vl), torch.tensor(gold_va)).item()
                 print(f"val loss {loss_va:.4f} at step {step}", flush=True)
-                if loss_va < best:   # with LoRA only the adapters and the head change
+                if loss_va < best:
                     best = loss_va
                     best_state = {k: v.detach().to("cpu", copy=True) for k, v in model.state_dict().items()
                                   if not a.lora or "lora" in k or "score" in k}
@@ -152,7 +152,6 @@ def main():
         res[name] = C.evaluate(rows, p, probs, val=(va, val_p))
         res[name]["ms_per_window_batched"] = 1000 * secs / len(rows)
         scores[name] = p
-    # single-window latency (batch 1), the live service's worst case
     one = sp["test_core"][:64]
     torch.cuda.synchronize()
     t = C.Timer()

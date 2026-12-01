@@ -28,9 +28,9 @@ SOURCES = {
     "firewall": "packet filter log (OPNsense / pf filterlog)",
 }
 
-MAX_EVENTS = 16          # events per window
-MAX_SPAN = 60.0          # seconds from the first to the last event of a window
-MAX_LINE = 240           # characters kept per rendered event
+MAX_EVENTS = 16
+MAX_SPAN = 60.0
+MAX_LINE = 240
 
 _IPV4 = re.compile(r"(?<![\w.])(\d{1,3}(?:\.\d{1,3}){3})(?![\w.]*\d)")
 _IPV6 = re.compile(r"(?<![\w:])((?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}|::1|::)(?![\w:])")

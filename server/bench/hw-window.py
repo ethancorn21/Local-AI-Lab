@@ -28,7 +28,6 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("log"); ap.add_argument("--csv", default="/var/log/hwtemps.csv")
     a = ap.parse_args()
-    # per window, not per arm: an arm that failed to start and ran later has two windows (10-18)
     wins = [w for w in windows(a.log) if (w[2] - w[1]).total_seconds() >= 60]
     rows = [[] for _ in wins]
     with open(a.csv) as f:

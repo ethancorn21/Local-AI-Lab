@@ -7,8 +7,6 @@ Wants=network-online.target
 User=llm
 Group=llm
 WorkingDirectory=/opt/llm/openjev-lab
-# 114k: largest context that fits fully on 16 GB (2026-09-25 Linux sweep): 42 t/s fresh, 32 t/s at 69k.
-# 131k needs 1 FFN layer in RAM and drops to 37/28 t/s. Revisit when the RTX 5060 Ti arrives.
 ExecStart=/opt/llm/llama.cpp/build/bin/llama-server \
   -m models/qwen27b/unsloth/Qwen3.8-27B-UD-IQ4_XS.gguf --alias qwen3.8-27b \
   --host 127.0.0.1 --port 8080 \

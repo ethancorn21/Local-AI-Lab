@@ -1,4 +1,3 @@
-# Vendored copy of telecloak/core.py (github.com/ethancorn21/telecloak) for the lab relay; keep in sync.
 """telecloak core: pre-shared-key encryption for messages carried over Telegram.
 
 Telegram only ever sees ciphertext. Both ends hold the same 32-byte pre-shared key (PSK), exchanged outside Telegram.
@@ -31,11 +30,11 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 PREFIX = "tc1."
-AAD = b"telecloak v1"                 # authenticated but not encrypted: binds every ciphertext to this format version
-HEADER = struct.Struct(">8sQBB")      # message id, unix time, part index, part count
+AAD = b"telecloak v1"
+HEADER = struct.Struct(">8sQBB")
 NONCE = 12
 TAG = 16
-PIECE = 2900                          # body bytes per part: the wire text stays under Telegram's 4096 characters
+PIECE = 2900
 MAX_BODY = 64 * 1024
 TELEGRAM_LIMIT = 4096
 
@@ -87,9 +86,9 @@ def _b64d(s: str) -> bytes:
 
 @dataclass
 class Sealed:
-    msg_id: str        # hex
+    msg_id: str
     ts: int
-    parts: list        # wire strings, one Telegram message each, in order
+    parts: list
 
 
 @dataclass
@@ -118,7 +117,7 @@ def seal(key: bytes, body: dict, now: float | None = None) -> Sealed:
     aes = AESGCM(key)
     parts = []
     for i, piece in enumerate(pieces):
-        nonce = os.urandom(NONCE)   # random 96-bit nonce per part: never reused under one key in practice
+        nonce = os.urandom(NONCE)
         pt = HEADER.pack(msg_id, ts, i, len(pieces)) + piece
         parts.append(PREFIX + _b64e(nonce + aes.encrypt(nonce, pt, AAD)))
     return Sealed(msg_id.hex(), ts, parts)

@@ -1,10 +1,4 @@
 #!/bin/bash
-# Resumes the queue after the box crashed at 11:05 on 10-21 (journal cut off mid-entry, no shutdown, no hardware error
-# logged; off until 16:51; CPU package 85-89 C on average for the hours before, touching 100). It was in chain-next7's
-# first swarm step (the 4B's grid, its third 100-scout rolling run) with chain-next13 waiting to slot in main's 40k
-# check; both died with it. Here: chain-next13's check, the 4B's grid from that run on, then the rest of chain-next7
-# as written there.
-# usage (on the box, in /opt/llm/sweep): setsid nohup ./chain-next14.sh &
 cd /opt/llm/sweep
 exec >> results/chain.log 2>&1
 echo "=== $(date -Is) chain-next14: resumed after the 11:05 crash; main's fix at 40k conversations"

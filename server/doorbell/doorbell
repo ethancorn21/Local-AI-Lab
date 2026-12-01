@@ -51,13 +51,13 @@ FIXED = "help i need your attention"
 RING_GAP = 600
 PER_HOUR, PER_DAY = 20, 100
 MAX_TEXT = 8000
-MAX_AGE, MAX_AHEAD = 86400, 300       # inbound: refuse older than a day or more than 5 min in the future
-POLL = 20                             # seconds a fetch waits for new messages (Telegram long polling)
+MAX_AGE, MAX_AHEAD = 86400, 300
+POLL = 20
 PROJECT = re.compile(r"[A-Za-z0-9._-]{1,64}")
 ASK = re.compile(r"\d{1,4}")
 MSG_ID = re.compile(r"[0-9a-f]{16}")
-PLAIN_KEEP = 7 * 86400                # how long a plain message can still be answered by replying to it
-TG_LIMIT = 4000                       # characters per plain Telegram message (Telegram's limit is 4096)
+PLAIN_KEEP = 7 * 86400
+TG_LIMIT = 4000
 COMMANDS = {"start", "stop", "stop-now", "status"}
 UNSAFE = re.compile("[\u0000-\u0008\u000b-\u001f\u007f-\u009f‪-‮⁦-⁩]")
 
@@ -103,11 +103,10 @@ def channel(token, chat):
     except (OSError, TelecloakError) as e:
         log(f"telecloak key unusable: {e}")
         return None
-    return Channel(psk, int(token.split(":")[0]), chat)   # a bot's user id is the number before the ':'
+    return Channel(psk, int(token.split(":")[0]), chat)
 
 
 def telegram(token, method, params, timeout=30):
-    # The token is in the URL: never let the URL reach an error message or a log.
     req = urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}",
                                  data=urllib.parse.urlencode(params).encode())
     try:
@@ -161,8 +160,6 @@ def save(name, obj):
     os.replace(tmp, f"{STATE}/{name}")
 
 
-# ---- outbound ---------------------------------------------------------------------------------------------------------
-
 def outbound(msg):
     """Keep only well-formed fields of a message from the VM."""
     if not isinstance(msg, dict) or msg.get("kind") not in {"ask", "ring", "reply", "info"}:
@@ -213,7 +210,7 @@ def deliver(token, chat, body):
     plain = body.get("plain") is True
     ch = None if plain else channel(token, chat)
     if ch is None and not plain:
-        body = {"kind": "ring"}           # no key: only the fixed ping may leave, never message text
+        body = {"kind": "ring"}
     now = time.time()
     with Lock("send"):
         rings = load("rings.json", [])
@@ -236,14 +233,14 @@ def deliver(token, chat, body):
         save("sent.json", sent + [now])
         if body["kind"] == "ring":
             save("rings.json", (rings + [now])[-200:])
-        if plain and "project" in body:   # what a reply to each part answers
+        if plain and "project" in body:
 
             def add(known, t):
                 for i in ids:
                     known[str(i)] = {"project": body["project"], "t": t,
                                      "ask": body.get("ask") if body["kind"] == "ask" else None}
             plain_update(add)
-    if body.get("answered") and "project" in body:   # the lab confirmed answers: those requests no longer wait
+    if body.get("answered") and "project" in body:
         plain_update(lambda known, t: mark_answered(known, body["project"], body["answered"]))
     log(f"sent kind={body['kind']} parts={len(parts)}"
         f"{' (plain)' if plain else '' if ch else ' (no key: fixed ping, unencrypted)'}")
@@ -258,8 +255,6 @@ def cmd_send(token, chat):
         raise Refused("send: stdin must be one JSON object") from None
     return deliver(token, chat, outbound(msg))
 
-
-# ---- inbound ----------------------------------------------------------------------------------------------------------
 
 def inbound(body):
     """Check a decrypted message from the human; returns the fields the VM gets, or raises Refused."""
@@ -301,7 +296,7 @@ def plain_inbound(m, known):
         if entry is None:
             raise Refused("that is a reply to a message the lab cannot answer that way (an encrypted or an older one); "
                           "reply to the plain request itself")
-    else:                                 # a new message: the answer to the one plain request waiting, if only one is
+    else:
         waiting = {(v["project"], v["ask"]): v for v in known.values() if v.get("ask") and not v.get("answered")}
         if len(waiting) != 1:
             which = ", ".join(f"{p} request {a}" for p, a in sorted(waiting))
@@ -348,7 +343,7 @@ def cmd_fetch(token, chat):
                         raise Refused("encrypted, but there is no telecloak key here (run telecloak-setup)")
                     msg = parts.add(ch.open(text))
                     if msg is None:
-                        continue          # more parts to come
+                        continue
                     body, msg_id, ts = inbound(msg.body), msg.msg_id, msg.ts
                 else:
                     body, msg_id, ts = plain_inbound(m, known)
@@ -361,7 +356,7 @@ def cmd_fetch(token, chat):
                 log(f"rejected update {u['update_id']}: {e}")
                 notice = notice or (str(e), is_plain_text(m))
                 continue
-            if body["kind"] == "answer" and not is_wire(text):   # a plain answer: that request no longer waits
+            if body["kind"] == "answer" and not is_wire(text):
                 known = plain_update(lambda k, t: mark_answered(k, body["project"], [body["ask"]]))
             body.update(id=msg_id, ts=ts)
             save(f"inbound/{msg_id}", body)
@@ -373,7 +368,7 @@ def cmd_fetch(token, chat):
                 print(json.dumps(load(f"inbound/{f}", {})))
     if notice:
         why, plain = notice
-        try:   # a refused plain message is told in plain text: the human sent it from the phone, where there is no app
+        try:
             deliver(token, chat, {"kind": "info", "plain": plain, "text": f"The lab ignored a message from you: {why}. "
                                   "It acts only on messages sent with telecloak, or on answers to a plain request."})
         except Refused:

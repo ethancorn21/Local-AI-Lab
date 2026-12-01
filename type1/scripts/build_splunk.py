@@ -17,8 +17,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from type1canon import canon, parsers  # noqa: E402
 
 ROOT = "/opt/llm/type1/data/splunk_auditd"
-TACTICS = json.load(open("/opt/llm/openjev-lab/data/attack_tactics.json"))   # technique id -> [tactics]
-RENAME = {"Defense Evasion": "Stealth"}   # the lab's list follows current ATT&CK
+TACTICS = json.load(open("/opt/llm/openjev-lab/data/attack_tactics.json"))
+RENAME = {"Defense Evasion": "Stealth"}
 
 
 def tactic_of(tid):
@@ -39,7 +39,7 @@ def main(out):
             elif re.match(r"^\w{3} +\d", lines[0]) and "kern.log" not in path:
                 evs = [e for _, e in parsers.parse_syslog(lines, "auth", 2025)]
             else:
-                continue       # sysmon XML, kernel logs: not formats the homelab type-1 model reads
+                continue
             evs.sort(key=lambda e: e["ts"])
             rel = path[len(ROOT) + 1:]
             tid = rel.split("/")[0]

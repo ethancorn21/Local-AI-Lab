@@ -52,7 +52,7 @@ def drivers():
             argv = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
         except OSError:
             continue
-        for a in argv[1:3]:   # bash ./chain-next4.sh <pid>: a whole `bash -c "..."` string never matches
+        for a in argv[1:3]:
             name = os.path.basename(a.decode(errors="replace"))
             if DRIVER.fullmatch(name):
                 found.append(name)
@@ -135,7 +135,7 @@ def stop_arm():
 
 class Watch:
     def __init__(self):
-        self.pinged = self.stopped = None   # the last_change mtime each was done for: once per quiet stretch
+        self.pinged = self.stopped = None
         self.idle_n, self.idle_sent, self.disk_low = 0, False, set()
 
     def step(self, now, running, names, change, disks):
@@ -192,7 +192,7 @@ def main():
     w = Watch()
     while True:
         now, running, names, change, disks = look()
-        if names is not None:   # docker not answering: decide nothing this round
+        if names is not None:
             for action, text in w.step(now, running, names, change, disks):
                 if action == "stop":
                     ok, said = stop_arm()

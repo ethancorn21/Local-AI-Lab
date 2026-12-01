@@ -31,13 +31,11 @@ LOG = "/var/log/hwtemps.csv"
 HEADER = "time,cpu_pkg_c,cpu_max_core_c,gpu,name,gpu_c,gpu_w,gpu_fan_pct,gpu_util_pct,thermal_slowdown\n"
 INTERVAL = 15
 WARN_C, STOP_C, FAN_PCT, CPU_LIMIT = 83, 88, 95, 95
-WARN_N, STOP_N, THROTTLE_N, FAN_N, CPU_N = 8, 4, 4, 20, 4      # samples: 2 min, 1 min, 1 min, 5 min, 1 min
+WARN_N, STOP_N, THROTTLE_N, FAN_N, CPU_N = 8, 4, 4, 20, 4
 COOLDOWN = 1800
-# The 3090s' servers since 2026-10-24: the local-compute service's lc-* containers span both cards (one setup at a
-# time), and the serving bench's bench-* containers did too, unguarded, 10-17 to 10-24. A hot 3090 stops whichever
-# of those runs, and the old production container of that card if it ever runs again; the service holds until resumed.
+GPU_JOBS = "/opt/llm/localcompute/gpu"
 _STOP_3090S = "docker ps -q --filter name=^lc- --filter name=^bench- | xargs -r docker stop -t 30"
-STOPS = {   # GPU UUID -> (what runs on it, command that stops it, command that starts it again)
+STOPS = {
     "GPU-56122485-2e24-e358-a731-574234bbc100": ("the 3090s' model server (lc-*, bench-*, hyperqwen-single-1)",
                                                  ["sh", "-c", f"docker stop hyperqwen-single-1 2>/dev/null; {_STOP_3090S}"],
                                                  "lc resume (local-compute)"),
@@ -55,7 +53,7 @@ def num(s):
     try:
         return float(s)
     except ValueError:
-        return None   # "[N/A]", "[Not Supported]"
+        return None
 
 
 def read_gpus():
@@ -84,8 +82,8 @@ class Guard:
     """Counts consecutive bad samples per card and decides what to say and what to stop. Pure: no I/O."""
 
     def __init__(self):
-        self.n = {}          # (uuid, condition) -> consecutive samples
-        self.last = {}       # (uuid, condition) -> time of the last alert
+        self.n = {}
+        self.last = {}
         self.stopped = set()
 
     def step(self, now, cpu_max, gpus):
@@ -104,7 +102,7 @@ class Guard:
         for g in gpus:
             u, c, desc = g["uuid"], g["c"] or 0, f"{g['name']} (GPU {g['index']})"
             if c < WARN_C - 10:
-                self.stopped.discard(u)   # cooled down: armed again (the human may have restarted its server)
+                self.stopped.discard(u)
             info = f"{c:.0f} C, fan {g['fan'] if g['fan'] is not None else '?'}%, {g['w'] or 0:.0f} W"
             if count((u, "stop"), c >= STOP_C) >= STOP_N and u not in self.stopped:
                 if u in STOPS:
@@ -142,6 +140,13 @@ def ping(text):
         ok = False
     syslog.syslog(syslog.LOG_WARNING, f"hwtemps alert{'' if ok else ' (doorbell send failed)'}: {text}")
     return ok
+
+
+def stop_gpu_jobs(uuid):
+    try:
+        subprocess.run([GPU_JOBS, "stop-card", uuid], capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def selftest():
@@ -211,6 +216,7 @@ def main():
             what, cmd, _ = STOPS[u]
             syslog.syslog(syslog.LOG_CRIT, f"hwtemps OVERHEAT: stopping {what}")
             subprocess.run(cmd, capture_output=True, timeout=120)
+            stop_gpu_jobs(u)
         for a in alerts:
             ping(a)
         time.sleep(max(1, INTERVAL - (time.time() - now)))

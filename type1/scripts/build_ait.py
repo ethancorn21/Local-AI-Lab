@@ -25,10 +25,9 @@ from type1canon import canon, parsers  # noqa: E402
 
 ROOT = "/opt/llm/type1/data/ait"
 TESTBEDS = ["russellmitchell", "santos", "fox", "harrison", "wardbeck", "shaw", "wheeler", "wilson"]
-BENIGN_CAP = 6000          # benign windows kept per (testbed, source)
+BENIGN_CAP = 6000
 SEED = 13
 
-# AIT attack-step labels -> ATT&CK tactic, most specific first (a window takes its events' most common tactic)
 TACTIC_RULES = [
     ("webshell_upload", "Initial Access"),
     ("attacker_vpn", "Initial Access"),
@@ -46,7 +45,6 @@ TACTIC_RULES = [
     ("wpscan", "Discovery"),
     ("attacker_http", "Discovery"),
 ]
-# attack families for the leave-one-attack-out test
 FAMILY_RULES = [("dnsteal", "exfil"), ("webshell", "webshell"), ("escalat", "escalation"),
                 ("crack_passwords", "escalation"), ("attacker_change_user", "escalation"),
                 ("attacker_vpn", "vpn"), ("scan", "scan"), ("dirb", "scan"), ("wpscan", "scan"),
@@ -67,7 +65,6 @@ def family_of(labels):
     return "other"
 
 
-# log group (path relative to a host's logs/ dir, rotation suffix stripped) -> (source, parser)
 def classify(rel):
     if rel == "auth.log":
         return "auth", lambda L, y: parsers.parse_syslog(L, "auth", y)
@@ -88,7 +85,7 @@ def classify(rel):
 
 def rotation_key(path):
     m = re.search(r"\.(\d+)(?:\.gz)?$", path)
-    return -int(m.group(1)) if m else 0          # .4 is oldest, the bare name is newest
+    return -int(m.group(1)) if m else 0
 
 
 def read_lines(path):
@@ -158,7 +155,7 @@ def load_testbed(tb):
     vhosts = {os.path.basename(p).split("-access")[0].split("-error")[0]
               for p in glob.glob(os.path.join(base, "gather/*/logs/apache2/*.*.*-*.log*"))}
     org = sorted({".".join(v.split(".")[-2:]) for v in vhosts if v.count(".") >= 2})
-    streams = collections.defaultdict(list)          # (host, group) -> events
+    streams = collections.defaultdict(list)
     for path in glob.glob(os.path.join(base, "gather/*/logs/**/*"), recursive=True):
         if not os.path.isfile(path):
             continue
@@ -192,7 +189,7 @@ def label_ids(streams):
             if not e["labels"] or e["source"] == "ids":
                 continue
             if e["source"] == "vpn" or (e["source"] == "web_access" and "attacker_http" in e["labels"]):
-                m = _IP.search(e["msg"])     # VPN: the client's address; web: the requesting client
+                m = _IP.search(e["msg"])
                 if m:
                     attacker_ips.add(m.group(0))
             if "dnsteal" in e["labels"] and e["source"] == "dns":
@@ -239,7 +236,7 @@ def build(tb):
             src = row["source"]
             benign_seen[src] += 1
             res = benign_res[src]
-            if len(res) < BENIGN_CAP:        # reservoir sample; render only what is kept
+            if len(res) < BENIGN_CAP:
                 res.append((row, w))
             else:
                 j = rng.randrange(benign_seen[src])
@@ -248,7 +245,7 @@ def build(tb):
     for src, res in benign_res.items():
         for row, w in res:
             row["text"] = canon.render_window(w, org)
-            row["weight"] = benign_seen[src] / len(res)     # benign windows this one stands for
+            row["weight"] = benign_seen[src] / len(res)
             kept.append(row)
     stats = collections.Counter((r["source"], r["malicious"]) for r in kept)
     return tb, kept, dict(benign_seen), {f"{s}/{'mal' if m else 'ben'}": n for (s, m), n in sorted(stats.items())}
@@ -256,7 +253,7 @@ def build(tb):
 
 if __name__ == "__main__":
     out, tbs = sys.argv[1], sys.argv[2:] or TESTBEDS
-    with ProcessPoolExecutor(min(4, len(tbs))) as ex, open(out, "w") as f:   # ~2-3 GB RAM per testbed
+    with ProcessPoolExecutor(min(4, len(tbs))) as ex, open(out, "w") as f:
         for tb, rows, seen, stats in ex.map(build, tbs):
             for r in rows:
                 f.write(json.dumps(r) + "\n")

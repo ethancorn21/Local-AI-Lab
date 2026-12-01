@@ -1,11 +1,4 @@
 #!/bin/bash
-# chain-next16 (10-22): the swarms with their areas apart from how many scouts run at once. The a3b-fp8 grid's engine
-# log showed 100 scouts at once re-reading nearly every conversation in full each turn (prefix hits 1-8%, 113 minutes
-# of prefill for 0.6M tokens generated; see pool_fit in bench-phase.sh), and the grid's 100 against 32 changed area
-# size and concurrency together. So every swarm runs the 100 areas with only as many scouts at once as its pool holds,
-# three times, and once thinking; rolling (lost on the 4B, the 8-bit A3B and the 4-bit A3B) is dropped; the 27B's
-# large scouts get 16 areas 8 at a time beside the 8 that read only part of theirs, and main runs a swarm's job itself.
-# Takes over from chain-next15 once a3b-awq's first 100-at-once run (the comparison) ends.
 cd /opt/llm/sweep
 exec >> results/chain.log 2>&1
 [ -n "$3" ] || { echo "chain-next16: needs chain-next15's pid, its bench-phase's and the running scout.py's"; exit 1; }

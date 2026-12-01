@@ -12,9 +12,7 @@ from datetime import datetime, timezone
 
 MONTHS = {m: i for i, m in enumerate(calendar.month_abbr) if m}
 
-# "Jan 23 06:25:06 host prog[pid]: msg" (host optional: dnsmasq's own log file has none)
 _BSD = re.compile(r"^(\w{3}) +(\d{1,2}) (\d\d):(\d\d):(\d\d)(?:\.\d+)? (?:(\S+) )?(\S+?(?:\[\d+\])?: .*)$")
-# "2026-09-29T17:00:00.123456+00:00 host prog[pid]: msg" (rsyslog RFC 3339, Ubuntu's default since 23.10)
 _RFC3339 = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)) (\S+) (\S+?(?:\[\d+\])?: .*)$")
 
 
@@ -84,7 +82,6 @@ def _audit_fields(body, rtype):
         v = v.strip("\"'")
         if k in ("auid", "uid", "euid") and v == "4294967295":
             v = "unset"
-        # SYSCALL's a0..a3 are raw register values; only EXECVE's a0..aN are argv strings
         if not quoted and (k in _HEXABLE or (rtype == "EXECVE" and _ARGV.fullmatch(k))):
             v = _unhex(v)
         fields.setdefault(k, v)
@@ -119,7 +116,6 @@ def parse_audit(lines, host=""):
         yield ev["lines"], {"ts": float(ts), "host": host, "source": "audit", "msg": " ".join(parts)}
 
 
-# optional "vhost:port " prefix (other_vhosts_access.log), then the combined log format
 _ACCESS = re.compile(r'^(?:(\S+:\d+) )?(\S+) \S+ (\S+) \[([^\]]+)\] (".*)$')
 
 

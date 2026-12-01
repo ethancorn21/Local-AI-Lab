@@ -20,7 +20,7 @@ usage: longctx.py build --repo DIR --out SET.json [--depths 32000,128000,200000]
 """
 import argparse, ast, builtins, json, os, random, re, time, urllib.error, urllib.request
 
-CHARS_PER_TOKEN = 3.6   # Qwen tokenizer on Python source, measured on the production 27B; run records the real count
+CHARS_PER_TOKEN = 3.6
 SEED = 20261017
 ASK = ("\n\n---\nAnswer this question about the code above. Reply with only the answer on one line, nothing else.\n"
        "Question: {q}")
@@ -49,7 +49,7 @@ def facts_of(path, src):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             a = node.args
             params = [x.arg for x in a.posonlyargs + a.args + a.kwonlyargs]
-            if len(params) >= 2:   # *args and **kwargs are part of the answer, not of the choice (keeps picks stable)
+            if len(params) >= 2:
                 full = [x.arg for x in a.posonlyargs + a.args] + ([f"*{a.vararg.arg}"] if a.vararg else []) \
                     + [x.arg for x in a.kwonlyargs] + ([f"**{a.kwarg.arg}"] if a.kwarg else [])
                 out.append(("params", node.name, ", ".join(full), node.lineno))
@@ -74,7 +74,6 @@ def build(a):
     rng = random.Random(SEED)
     files = py_files(a.repo)
     texts = {f: open(os.path.join(a.repo, f), encoding="utf-8", errors="replace").read() for f in files}
-    # names defined in more than one file are ambiguous for "where" and "value": left out
     seen = {}
     for f in files:
         for kind, name, _, _ in facts_of(f, texts[f]):
@@ -85,20 +84,20 @@ def build(a):
         for f in files:
             block = f"=== {f} ===\n{texts[f]}\n"
             if used + len(block) > budget:
-                continue   # skip a file that would overshoot; a smaller one later may fit
+                continue
             starts[f] = used; parts.append(block); used += len(block)
         context = "".join(parts)
-        line_at = {f: [0] + [m.end() for m in re.finditer("\n", texts[f])] for f in starts}   # char offset of each line
+        line_at = {f: [0] + [m.end() for m in re.finditer("\n", texts[f])] for f in starts}
         header = {f: len(f"=== {f} ===\n") for f in starts}
         pool = [((starts[f] + header[f] + line_at[f][min(ln - 1, len(line_at[f]) - 1)]) / used, kind, name, ans, f)
                 for f in starts for kind, name, ans, ln in facts_of(f, texts[f]) if len(seen[(kind, name)]) == 1]
         pool.sort()
-        picked, taken = [], set()   # one fact from each slice of the prompt, kinds in rotation
+        picked, taken = [], set()
         for k in range(a.per_depth):
             want = ("where", "value", "params")[k % 3]
             free = [p for p in pool if p not in taken]
             band = [p for p in free if k / a.per_depth <= p[0] < (k + 1) / a.per_depth]
-            if not band:   # a slice with no checkable fact (one big file, say): the nearest free facts instead
+            if not band:
                 mid = (k + 0.5) / a.per_depth
                 band = sorted(free, key=lambda p: abs(p[0] - mid))[:8]
             band = [p for p in band if p[1] == want] or band
@@ -112,13 +111,6 @@ def build(a):
     json.dump(out, open(a.out, "w"))
 
 
-# --- hard set ------------------------------------------------------------------------------------------------------
-# Why (2026-10-18): every arm scored 11-12/12 on the lookups above at every depth (27B 4- and 8-bit, Flash-Next
-# IQ2_XS and UD-Q4_K_XL), so they say whether the context works, not which model uses it better. Ethan: "If all
-# models are passing quality tests, then its a problem with the test itself." These questions need the whole prompt:
-# every caller of a function, every function with a given parameter (answers spread over many files), and the one
-# call a function makes into another file (find the calls, then find where each is defined). Graded from the parser
-# again, with partial credit (F1 over path:function entries) so a near miss still ranks above a blank.
 GENERIC = set(dir(builtins)) | {"main", "run", "get", "set", "close", "open", "read", "write", "update", "items",
                                     "append", "format", "join", "split", "strip", "fetch", "render", "start", "stop",
                                     "setup", "execute", "commit", "replace", "load", "dump", "send", "post", "add"}
@@ -179,7 +171,7 @@ def hard_questions(context, per_kind, rng):
     files = split_context(context)
     total = len(context)
     defs = [d for f, (_, t) in files.items() for d in defs_of(f, t)]
-    def pos(d):   # where in the prompt a definition sits, 0..1
+    def pos(d):
         start, t = files[d["path"]]
         return (start + len("\n".join(t.split("\n")[:d["line"] - 1]))) / total
     mods = {os.path.splitext(os.path.basename(f))[0] for f in files} | \
@@ -189,12 +181,10 @@ def hard_questions(context, per_kind, rng):
         by_name.setdefault(d["name"], []).append(d)
     def ent(d):
         return f"{d['path']}:{d['qual']}"
-    def resolves(call, name):   # a call of the project function `name`: bare, or through a project module
+    def resolves(call, name):
         base, n = call
         return n == name and (base is None or base in mods)
     cands = {"callers": [], "takes": [], "crosscall": []}
-    # callers: a module-level function defined once, called from 2-6 places in 2+ files, never as a method of
-    # something that is not a project module (sqlite3.connect is not db.connect)
     for name, ds in by_name.items():
         if len(ds) != 1 or ds[0]["kind"] != "func" or name in GENERIC or len(name) < 5 or name.startswith("test_"):
             continue
@@ -206,7 +196,6 @@ def hard_questions(context, per_kind, rng):
                                      f"`{name}`. Answer as a comma-separated list of `path:function` entries, with "
                                      f"the path as shown in the file header (for a method, `path:Class.method`).",
                                      sorted(ent(d) for d in callers)))
-    # takes: a parameter name (not self/cls/args/kwargs) that 3-7 functions in 2+ files take
     params = {}
     for d in defs:
         for p in set(d["params"]) - {"self", "cls", "args", "kwargs"}:
@@ -217,7 +206,6 @@ def hard_questions(context, per_kind, rng):
                                    f"has a parameter named `{p}`. Answer as a comma-separated list of "
                                    f"`path:function` entries, with the path as shown in the file header (for a "
                                    f"method, `path:Class.method`).", sorted(ent(d) for d in ds)))
-    # crosscall: a function whose calls include exactly one project function defined (once) in another file
     quals = {}
     for d in defs:
         quals.setdefault((d["path"], d["qual"]), []).append(d)
@@ -225,8 +213,6 @@ def hard_questions(context, per_kind, rng):
         if len(quals[(d["path"], d["qual"])]) != 1 or d["name"].startswith("test_"):
             continue
         local = {x["name"] for x in defs if x["path"] == d["path"]}
-        # "exactly one" must be true: count every project function elsewhere it calls (names defined twice too),
-        # and skip it if it also calls a method that some other file defines (is obj.fetch() a call into http.py?)
         elsewhere = {n for b, n in d["calls"] if n not in local and resolves((b, n), n)
                      and any(x["kind"] == "func" and x["path"] != d["path"] for x in by_name.get(n, []))}
         methods = {n for b, n in d["calls"] if b not in (None, *mods)
@@ -238,10 +224,8 @@ def hard_questions(context, per_kind, rng):
                                        f"that is defined in a different file of the code above. Which function is "
                                        f"it? Answer as `path:function`, with the path as shown in the file header.",
                                        [ent(g)]))
-    # Strict: callers in 2+ files, a function with 3+ calls. A short prompt (32k: 10 files) has too few of those, so
-    # it falls back to all candidates (callers in one file, a function with fewer calls).
     picked = []
-    for kind, cs in cands.items():   # one question from each slice of the prompt where a slice has one
+    for kind, cs in cands.items():
         if sum(c[0] for c in cs) >= per_kind:
             cs = [c for c in cs if c[0]]
         cs.sort(key=lambda c: c[1])
@@ -279,7 +263,7 @@ def entries(text):
         p = re.sub(r"[`'\"\s*]", "", re.sub(r"^\s*(?:[-*]|\d+[.)])\s*", "", p)).removeprefix("./").rstrip(".")
         if ":" in p:
             path, name = p.rsplit(":", 1)
-            out.add((path.lower(), name.split(".")[-1].lower()))   # Class.method or method: the same entry
+            out.add((path.lower(), name.split(".")[-1].lower()))
     return out
 
 
@@ -302,7 +286,7 @@ def ask(url, model, engine, prompt, max_tokens=120):
             "stream": True, "stream_options": {"include_usage": True}}
     if engine == "vllm":
         body["chat_template_kwargs"] = {"enable_thinking": False}
-    else:   # Strata: its own request field (docs/AI_SETUP.md)
+    else:
         body["reasoning_effort"] = "none"
     req = urllib.request.Request(url + "/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
@@ -329,9 +313,9 @@ def norm(s):
 
 def correct(qn, text):
     got, want = norm(text), norm(qn["answer"])
-    if qn["kind"] == "params":   # "*args" or "args": the names are the answer
+    if qn["kind"] == "params":
         got, want = got.replace("*", ""), want.replace("*", "")
-    if qn["kind"] == "value":   # 3 and 3.0, '...' and "...", "\u2014" and '—' are the same answer
+    if qn["kind"] == "value":
         try:
             return float(got) == float(want)
         except ValueError:
@@ -359,8 +343,8 @@ def run(a):
             for i, qn in enumerate(d["questions"]):
                 try:
                     res = ask(a.url, a.model, a.engine, d["context"] + ASK.format(q=qn["q"]),
-                              400 if s.get("hard") else 120)   # a list of up to 7 entries
-                except urllib.error.HTTPError as e:   # a prompt past the server's context comes back as a 400
+                              400 if s.get("hard") else 120)
+                except urllib.error.HTTPError as e:
                     res = {"error": f"HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:200]}"}
                 except Exception as e:
                     res = {"error": str(e)[:200]}
@@ -374,7 +358,7 @@ def run(a):
 
 
 def report(a):
-    s = json.load(open(a.set))   # graded again from the set, so a fixed answer key needs no rerun
+    s = json.load(open(a.set))
     table = {}
     for fn in sorted(os.listdir(OUT)):
         if not fn.endswith(suffix(s)):
@@ -401,7 +385,6 @@ def report(a):
             cells.append(f"{max(toks) // 1000 if toks else '?'}k {sum(r['correct'] for r in rs)}/{len(rs)} exact, "
                          f"score {mean:.2f}{kinds}{fits}")
         print(f"{label}: " + " | ".join(cells))
-    # Does the test separate the arms? One that every arm aces (or every arm fails) ranks nothing (Ethan, 10-18).
     for depth in sorted(table):
         v = table[depth]
         if len(v) < 2:

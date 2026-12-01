@@ -14,7 +14,7 @@ from type1canon import canon, parsers  # noqa: E402
 TB = "/opt/llm/type1/data/ait/russellmitchell"
 ORG = ["russellmitchell.com"]
 YEAR = 2022
-SAMPLES = [  # name, file under gather/, parser, lines around the first labeled line
+SAMPLES = [
     ("auth.log", "intranet_server/logs/auth.log", lambda L: parsers.parse_syslog(L, "auth", YEAR), 150),
     ("audit.log", "intranet_server/logs/audit/audit.log", lambda L: parsers.parse_audit(L), 200),
     ("dnsmasq.log", "inet-firewall/logs/dnsmasq.log", lambda L: parsers.parse_syslog(L, "dns", YEAR), 150),
@@ -39,7 +39,7 @@ def main(out):
     os.makedirs(f"{out}/golden", exist_ok=True)
     for name, rel, parse, half in SAMPLES:
         lines = open(f"{TB}/gather/{rel}", errors="replace").read().splitlines()
-        if name == "eve.json":   # the attack starts late in eve; take the head, which has every record type
+        if name == "eve.json":
             chunk = lines[:2 * half]
         else:
             first = first_label(f"{TB}/labels/{rel}")

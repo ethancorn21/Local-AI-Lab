@@ -1,17 +1,9 @@
 #!/bin/bash
-# After chain-next5: the 4-bit 27B on both 3090s without MTP, and with one draft instead of three. With three drafts it
-# peaked at 8 agents and fell at 12-16 with room left in the KV pool (10-18), as the 8-bit 27B with MTP had; these say
-# whether the drafter's verify work is the cause, and what a main setup for 12-16 agents should run. Then IQ3_S in
-# Strata's own setup for several conversations (4 pipelined slots, 64k each), so Strata's agents rows are not only its
-# one-at-a-time default and the two-slot MTP variant.
-# usage (on the box, in /opt/llm/sweep): setsid nohup ./chain-next6.sh <chain-next5 pid> &
 cd /opt/llm/sweep
 exec >> results/chain.log 2>&1
-[ -n "$1" ] || { echo "chain-next6: no pid to wait on"; exit 1; }   # 10-18: an empty pid skipped the wait, and the
-# chain ran beside chain-next4's swarm (both arms failed to start, and a3b-awq was stopped mid-start)
+[ -n "$1" ] || { echo "chain-next6: no pid to wait on"; exit 1; }
 while kill -0 "$1" 2>/dev/null; do sleep 30; done
 echo "=== $(date -Is) chain-next6: a3b-awq's swarm again (stopped by the collision above), and q9b-bf16's"
-# q9b-bf16 ran out of memory at its own warm-up (bench-arms.sh, swarm arms); a3b-awq was stopped by the collision
 ./bench-phase.sh swarm a3b-awq q9b-bf16
 echo "=== $(date -Is) chain-next6: 8 scouts of the 4-bit 27B at 96k, against the swarms of small ones"
 ./bench-phase.sh few w4-27b-tp2 8 96000

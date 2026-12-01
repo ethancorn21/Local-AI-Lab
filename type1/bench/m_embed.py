@@ -26,7 +26,7 @@ def embed(model, tok, rows, max_len, bs):
                   return_tensors="pt")
         with torch.autocast("cuda", dtype=torch.bfloat16):
             h = model(**{k: v.cuda() for k, v in enc.items()}).last_hidden_state
-        h = h[:, -1]            # left padding: the last position is every sequence's last token
+        h = h[:, -1]
         out[idx] = F.normalize(h.float(), dim=-1).cpu().numpy()
     return out
 

@@ -57,7 +57,7 @@ def _cap(rows, key, cap, seed):
         g = groups[k]
         rng.shuffle(g)
         kept = g[:cap]
-        for r in kept:   # each kept window stands for this many of its group (realistic prevalence in metrics)
+        for r in kept:
             r = dict(r)
             r["w"] = r.get("weight", 1.0) * len(g) / len(kept)
             out.append(r)
@@ -83,14 +83,12 @@ def splits(rows, train_cap=300, val_cap=300, core_cap=150, seed=7):
     }
 
 
-# ---------- metrics ----------
-
 def _roc(y, s, w):
     order = np.argsort(-s, kind="mergesort")
     y, s, w = y[order], s[order], w[order]
     tp = np.cumsum(w * y)
     fp = np.cumsum(w * (1 - y))
-    last = np.r_[np.where(np.diff(s))[0], len(s) - 1]     # one point per distinct score
+    last = np.r_[np.where(np.diff(s))[0], len(s) - 1]
     tpr = tp[last] / max(tp[-1], 1e-12)
     fpr = fp[last] / max(fp[-1], 1e-12)
     return np.r_[0, fpr], np.r_[0, tpr], np.r_[np.inf, s[last]], tp[last], fp[last]
@@ -151,7 +149,7 @@ def evaluate(rows, p_mal, tactic_probs=None, val=None):
             thr = threshold_at_fpr(vy, np.asarray(vp, float), vw, target)
             tpr, fpr = rates(y, s, w, thr)
             out[f"val_thr@fpr{key}"] = {"threshold": thr, "test_recall": tpr, "test_fpr": fpr}
-            if target == 0.01:   # per-family recall at the operating point picked on val
+            if target == 0.01:
                 fam = collections.defaultdict(lambda: [0, 0])
                 for r, sc in zip(rows, s):
                     if r["malicious"]:
@@ -168,7 +166,7 @@ def evaluate(rows, p_mal, tactic_probs=None, val=None):
         tp = np.asarray(tactic_probs, float)
         mal = [i for i, r in enumerate(rows) if r["malicious"]]
         if mal:
-            pred = tp[mal, 1:].argmax(1) + 1          # tactic among the attack tactics, given it is an attack
+            pred = tp[mal, 1:].argmax(1) + 1
             gold = np.array([TACTICS.index(rows[i]["tactic"]) for i in mal])
             out["tactic_acc_on_malicious"] = float((pred == gold).mean())
             per = collections.defaultdict(lambda: [0, 0])
@@ -178,8 +176,6 @@ def evaluate(rows, p_mal, tactic_probs=None, val=None):
             out["tactic_acc_per_class"] = {k: round(a / b, 4) for k, (a, b) in sorted(per.items())}
     return out
 
-
-# ---------- timing and results ----------
 
 class Timer:
     def __init__(self):

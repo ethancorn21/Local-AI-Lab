@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# sweep-fit <label> <model.gguf> <k:v> <mtp|none> : largest all-GPU context llama-server loads with (production flags)
 set -u
 B=/opt/llm/llama.cpp/build/bin; OUT=/opt/llm/sweep/results; mkdir -p $OUT
 MD=/opt/llm/openjev-lab/models/qwen27b/unsloth

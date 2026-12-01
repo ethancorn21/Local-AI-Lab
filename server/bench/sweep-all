@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# sweep phases 2 (bigger-quant speed), 3 (all-GPU fit), 5 (KLD quality); phase 4 (MTP speed) runs after reviewing fit
 set -u
 D=/opt/llm/sweep; MD=/opt/llm/openjev-lab/models/qwen27b/unsloth
 IQ4=$MD/Qwen3.8-27B-UD-IQ4_XS.gguf; Q5M=$MD/Qwen3.8-27B-UD-Q5_K_M.gguf; Q5XL=$MD/Qwen3.8-27B-UD-Q5_K_XL.gguf

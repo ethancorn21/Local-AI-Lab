@@ -32,7 +32,7 @@ with os.fdopen(fd, "w") as f:
     f.write(key + "\n")
 os.replace(tmp, KEY)
 try:
-    os.remove("/var/lib/doorbell/rings.json")   # so the test ping is not held back by the ring gap
+    os.remove("/var/lib/doorbell/rings.json")
 except FileNotFoundError:
     pass
 print("Saved. Test ping (encrypted; telecloak shows it in the lab bot chat):")

@@ -65,7 +65,7 @@ class Laya:
             probs = r["answers"]["tactic"]["probabilities"]
             p_mal = r["answers"]["malicious"]["noul"]
             attack = np.array([probs.get(t, 0.0) for t in C.TACTICS[1:]])
-            out[i, 0] = 1 - p_mal     # the malicious question decides; the tactic question splits the rest
+            out[i, 0] = 1 - p_mal
             out[i, 1:] = p_mal * attack / max(attack.sum(), 1e-9)
         return out
 
@@ -99,7 +99,7 @@ def make_handler(model, name, lock):
                 texts = [str(w["text"]) for w in wins]
             except (ValueError, KeyError, TypeError, AssertionError):
                 return self._send(400, {"error": f"expected {{windows: [{{id, text}}]}}, at most {MAX_BATCH}"})
-            with lock:     # one batch on the GPU at a time
+            with lock:
                 probs = model(texts) if texts else np.zeros((0, len(C.TACTICS)))
             results = []
             for w, p in zip(wins, probs):

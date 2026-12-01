@@ -60,8 +60,6 @@ def stream(url, model, prompt, max_tokens, on_tokens=None, seed=None, think=True
     t0 = time.monotonic(); first = last = None; n = 0; usage = {}; text = []
     try:
         conn.connect()
-        # kept for abort(): http.client lets go of conn.sock when the reply says "Connection: close", as every Strata
-        # reply does, and abort() then cut nothing (10-18: Strata ran each cut request to its end, into the next level)
         conn.raw_sock = conn.sock
         if on_open:
             on_open(conn)
@@ -83,7 +81,6 @@ def stream(url, model, prompt, max_tokens, on_tokens=None, seed=None, think=True
                     got = True; text.append(d.get("content") or "")
             if got:
                 now = time.monotonic(); first = first or now; last = now
-                # servers with continuous usage report exact counts (speculative decoding sends several per chunk)
                 new = (usage.get("completion_tokens") or 0) - n if usage.get("completion_tokens") else 1
                 n += new
                 if on_tokens and new > 0:
@@ -156,7 +153,7 @@ def metrics(url):
 
 
 def single(a, text):
-    a = argparse.Namespace(**{**vars(a), "url": a.url.split(",")[0]})   # a two-server arm: one server's own speed
+    a = argparse.Namespace(**{**vars(a), "url": a.url.split(",")[0]})
     ctx = served_context(a.url)
     rows = [{"label": a.label, "test": "served_context", "tokens": ctx}]
     prompts = [("short", SHORT)]
@@ -166,7 +163,7 @@ def single(a, text):
     for kind, p in prompts:
         for rep in range(a.reps):
             cold = f"[run {random.getrandbits(48):x}]\n" + p
-            for test, prompt in (("cold", cold), ("cached", cold)):   # the second send hits the prefix cache
+            for test, prompt in (("cold", cold), ("cached", cold)):
                 if kind == "short" and test == "cached":
                     continue
                 try:
@@ -209,29 +206,11 @@ def drain(urls, model, limit=300):
 
 
 def load_level(a, text, n):
-    # --url a,b (2026-10-18): two servers, e.g. one model per card; agent i talks to server i mod 2, as a router would.
-    # Everything is measured inside the window, partial requests included, and the window's open requests are cut at
-    # its end. Why (2026-10-18): the first version counted only requests that both started and finished inside it, so
-    # at 8+ agents (a 3,000-token answer at ~20 tok/s outlasts the window) the per-agent speed came back empty; and the
-    # requests still open at the end ran on into the next level's warmup and window, slowing it.
-    # --pregrow: each agent starts partway through its conversation, at a random length between a fresh prompt and the
-    # cap, as agents that started at different times would be; the window opens once every agent is streaming (their
-    # first, cold prompts are filled) or after --warmup-max seconds, whichever comes first: past the KV cache's room
-    # some agents never start, and that shows as their share and the waits. Why (2026-10-18): with every agent starting fresh, a 3-minute window sees only
-    # the first turn or two of a conversation that takes ~20 minutes to reach the cap, so the KV cache sits far below
-    # its working load and 12-16 agents look better than they can sustain.
-    # Fit to the server (10-19): --cap is turned into characters at CHARS_PER_TOKEN, and the pieces a pregrown
-    # conversation is made of tokenize denser than that (3.1 characters a token against 3.6), so the swarm's first 64k
-    # sweep sent 66k-token prompts to 65,536-token servers: every request came back 400 and was sent again unchanged,
-    # and the sweep recorded 203 errors and nothing else, twice. Where the server counts tokens (vLLM), each agent's
-    # longest prompt is held to what fits beside its answer, and a pregrown one is cut to that; an agent whose request
-    # fails starts its conversation over instead of resending it. Servers with room to spare (the main arms) see the
-    # same prompts as before.
     urls = a.url.split(",")
     limits = [served_context(u) for u in urls]
     trimmed = [0]
     shared = text[:chars(a.shared)]
-    win = [float("inf"), float("inf")]   # the window, set when it opens
+    win = [float("inf"), float("inf")]
     lock = threading.Lock(); tokens = [0]; share = [0] * n; rates = []; ttft = []; done = [0]; waiting = [0]
     errors = [0]; stop = threading.Event(); conns = set(); streaming = set(); all_streaming = threading.Event()
     kv_max = [0.0]
@@ -247,14 +226,14 @@ def load_level(a, text, n):
         own_at = chars(a.shared) + rng.randrange(0, max(1, len(text) - chars(a.shared + a.own)))
         fresh = shared + text[own_at:own_at + chars(a.own)] + TASK
         convo = fresh
-        if a.pregrow:   # earlier turns: answer-sized pieces of the same code, as the agent's own answers would be
+        if a.pregrow:
             room = max(0, a.cap - a.shared - a.own - a.max_tokens - 500)
             grown_by = rng.randrange(0, room + 1) if room else 0
             while grown_by > 0:
                 piece = min(grown_by, a.max_tokens); at = rng.randrange(0, max(1, len(text) - chars(piece)))
                 convo += "\n\n" + text[at:at + chars(piece)] + "\n\nContinue: improve it further."
                 grown_by -= piece
-        url, most = urls[i % len(urls)], chars(a.cap) - chars(a.max_tokens)   # the longest prompt it sends
+        url, most = urls[i % len(urls)], chars(a.cap) - chars(a.max_tokens)
         if limits[i % len(urls)]:
             room, grown_to = limits[i % len(urls)] - a.max_tokens - 256, convo
             for _ in range(3):
@@ -269,7 +248,7 @@ def load_level(a, text, n):
                 trimmed[0] += len(convo) < len(grown_to)
         while not stop.is_set():
             t_start = time.monotonic()
-            st = {"first": None, "last": None, "n": 0, "n0": 0}   # this request's tokens inside the window
+            st = {"first": None, "last": None, "n": 0, "n0": 0}
 
             def count(new):
                 now = time.monotonic()
@@ -294,14 +273,12 @@ def load_level(a, text, n):
                 time.sleep(2)
                 continue
             with lock:
-                # decode speed while streaming, over the part inside the window; 20 tokens at least, since a few
-                # tokens (or one speculative burst) give no rate
                 if st["n"] - st["n0"] >= 20 and st["last"] > st["first"]:
                     rates.append((st["n"] - st["n0"]) / (st["last"] - st["first"]))
-                if win[0] <= t_start <= win[1]:   # first-token wait of the requests sent inside the window
+                if win[0] <= t_start <= win[1]:
                     if r["ttft_s"] is not None:
                         ttft.append(r["ttft_s"])
-                    else:   # still waiting when the window closed: counted at the wait so far, a lower bound
+                    else:
                         ttft.append(round(win[1] - t_start, 2)); waiting[0] += 1
                     done[0] += not r["aborted"]
             if r["aborted"]:
@@ -334,8 +311,6 @@ def load_level(a, text, n):
         t.join(timeout=60)
     drained = drain(urls, a.model)
     rates.sort(); ttft.sort(); per_agent = sorted(s / a.window for s in share)
-    # share of the window's prompt tokens served from the prefix cache (10-21: at 128k the MTP arms stalled at 6 agents
-    # with the pool 70% full; an agent whose cached turn is gone reads its whole conversation again)
     delta = lambda k: m1.get(k, 0) - m0.get(k, 0) if m1 and m0 else 0
     q = delta("vllm:prefix_cache_queries_total")
     prefix_hit = round(delta("vllm:prefix_cache_hits_total") / q, 3) if q > 0 else None

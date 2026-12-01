@@ -20,9 +20,9 @@ def run(url, model, prompt, seed, effort):
     body = {"model": model, "messages": [{"role": "user", "content": prompt}], "max_tokens": 1500,
             "temperature": 1.0, "top_p": 0.95, "top_k": 20, "seed": seed, "stream": True,
             "stream_options": {"include_usage": True}}
-    if effort == "kwargs":   # llama.cpp / vLLM: the chat template reads these
+    if effort == "kwargs":
         body["chat_template_kwargs"] = {"enable_thinking": True, "preserve_thinking": True, "reasoning_effort": "xhigh"}
-    else:                    # NInfer: top-level field
+    else:
         body["reasoning_effort"] = "xhigh"
     req = urllib.request.Request(url + "/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
@@ -61,7 +61,7 @@ def main():
         for seed in range(1, a.reps + 1):
             try:
                 res = run(a.url, a.model, p, seed, a.effort)
-            except Exception as exc:  # record, keep going
+            except Exception as exc:
                 res = {"error": str(exc)[:200]}
             row = {"label": a.label, "prompt": kind, "seed": seed, **res}
             print(json.dumps(row), flush=True)

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# sweep-bench <model.gguf> <label> <k:v>... : llama-bench prefill + decode at depth 0/32k/64k per KV cache type pair
 set -u
 B=/opt/llm/llama.cpp/build/bin; OUT=/opt/llm/sweep/results; mkdir -p $OUT
 M=$1; LABEL=$2; shift 2

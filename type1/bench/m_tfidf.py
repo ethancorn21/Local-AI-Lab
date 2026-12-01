@@ -16,7 +16,7 @@ import common as C
 def main(train_cap=300, exclude=None):
     sp = C.splits(C.load(), train_cap=train_cap)
     tr, va = sp["train"], sp["val"]
-    if exclude:   # leave-one-attack-out: the family is never seen in training or threshold picking
+    if exclude:
         tr = [r for r in tr if r["family"] != exclude]
         va = [r for r in va if r["family"] != exclude]
     word = TfidfVectorizer(token_pattern=r"[A-Za-z_][\w./-]+|<\w+>", ngram_range=(1, 2), min_df=2, max_features=200000,
@@ -33,7 +33,7 @@ def main(train_cap=300, exclude=None):
     Xva = X(va)
     yva = np.array([r["malicious"] for r in va])
     best = None
-    for c in (0.3, 1, 3, 10, 30):      # pick C on val AUROC
+    for c in (0.3, 1, 3, 10, 30):
         m = LogisticRegression(C=c, max_iter=3000, class_weight="balanced").fit(Xtr, ytr)
         a = C.auroc(yva.astype(float), m.predict_proba(Xva)[:, 1], np.array([r["w"] for r in va]))
         print(f"C={c} val auroc={a:.4f}", flush=True)

@@ -36,7 +36,6 @@ def load(b64, max_side):
         t = matcher.load_image(f.name, resize=None)
     finally:
         os.unlink(f.name)
-    # the tensor the matcher sees: keypoints come back in its frame
     th, tw = t.shape[-2], t.shape[-1]
     return t, (w, h), (tw / w, th / h)
 

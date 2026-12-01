@@ -19,7 +19,7 @@ PORT = int(os.environ.get("MATCHER_PORT", "8091"))
 DEV = "cuda" if torch.cuda.is_available() else "cpu"
 proc = AutoImageProcessor.from_pretrained(MODEL)
 model = AutoModelForKeypointMatching.from_pretrained(MODEL).to(DEV).eval()
-lock = threading.Lock()  # one match at a time on the card
+lock = threading.Lock()
 
 
 def load(b64, max_side):
@@ -63,7 +63,7 @@ class H(BaseHTTPRequestHandler):
             req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
             t = time.time(); r = match(req); r["seconds"] = round(time.time() - t, 3)
             self._send(200, r)
-        except Exception as e:  # a bad request must not kill the server
+        except Exception as e:
             self._send(400, {"error": f"{type(e).__name__}: {e}"})
 
     def log_message(self, fmt, *args):

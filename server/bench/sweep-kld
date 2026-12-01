@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# sweep-kld base | <label> <model.gguf> <k:v> : KL divergence vs a Q8_0 reference on the code+docs eval text
 set -u
 B=/opt/llm/llama.cpp/build/bin; OUT=/opt/llm/sweep/results; BASE=/opt/llm/sweep/kld-base-q8.bin
 MD=/opt/llm/openjev-lab/models/qwen27b/unsloth; ARGS=(-f /opt/llm/sweep/eval.txt -c 4096 --chunks 12 -fa on)

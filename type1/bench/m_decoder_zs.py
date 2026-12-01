@@ -144,7 +144,7 @@ def main():
     sp = C.splits(C.load())
     scorer = Server(a.server, a.model_id, a.max_len) if a.server else Local(a.model_id, a.max_len)
 
-    def cut(rows):   # seeded random subset; the kept windows keep their weights, so prevalence stays realistic
+    def cut(rows):
         return random.Random(0).sample(rows, a.limit) if a.limit and a.limit < len(rows) else rows
     val = cut(sp["val"])
     val_p, _ = scorer.score(val, a.batch)

@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# sweep-spec <label> <model.gguf> <k:v> <ctx> <none|mtp|ngram> : real llama-server, production sampling + thinking (xhigh),
-# a short and a ~45k-token coding request, 2 reps each -> generation tok/s and draft acceptance from the server timings
 set -u
 B=/opt/llm/llama.cpp/build/bin; D=/opt/llm/sweep; OUT=$D/results; MD=/opt/llm/openjev-lab/models/qwen27b/unsloth
 LABEL=$1; M=$2; k=${3%:*}; v=${3#*:}; CTX=$4; SPEC=$5
@@ -17,7 +15,7 @@ printf '\n\nTask: using the codebase above, add an exported function lineOfFireB
 for kind in short long; do for rep in 1 2; do
   if [ $kind = short ]; then base=$(jq -n --arg p "$SHORT" '{messages:[{role:"user",content:$p}]}'); else base=$(jq -n --rawfile p /tmp/spec-long.txt '{messages:[{role:"user",content:$p}]}'); fi
   body=$(printf '%s' "$base" | jq --argjson s $rep '. + {max_tokens:1500, seed:$s, chat_template_kwargs:{enable_thinking:true, preserve_thinking:true, reasoning_effort:"xhigh"}}')
-  printf '%s' "$body" > /tmp/spec-body.json   # the long body exceeds the kernel's per-argument limit: send it from a file
+  printf '%s' "$body" > /tmp/spec-body.json
   r=$(curl -s -m 900 127.0.0.1:8099/v1/chat/completions -H 'Content-Type: application/json' --data-binary @/tmp/spec-body.json)
   jq -c --arg l "$LABEL" --arg kv "$k/$v" --arg sp "$SPEC" --arg kind $kind --argjson rep $rep --argjson ctx $CTX \
     '{label:$l, kv:$kv, spec:$sp, ctx:$ctx, prompt:$kind, rep:$rep, prompt_n:.timings.prompt_n, pp_ts:(.timings.prompt_per_second|.*10|round/10),

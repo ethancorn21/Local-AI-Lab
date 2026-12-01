@@ -22,16 +22,13 @@ usage: scout.py split --target DIR --agents N --out ASSIGN.json [--glob '*.py']
 import argparse, fnmatch, hashlib, json, os, re, threading, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-READ_LINES = 150        # most lines one read_file returns
-TOOL_CHARS = 9000       # any tool result is cut to this
+READ_LINES = 150
+TOOL_CHARS = 9000
 SEARCH_HITS = 40
-RESERVE = 3500          # tokens kept free for the answer: past cap - RESERVE the scout is told to wrap up
-THINK_BUDGET = 2048     # thinking tokens per turn when thinking is on
-CHARS_PER_TOKEN = 3.0   # rules-2 context estimate until a scout's own requests give its ratio (numbered code ~3.5)
+RESERVE = 3500
+THINK_BUDGET = 2048
+CHARS_PER_TOKEN = 3.0
 
-# --events FILE (10-19): one JSON line per step of every scout (run, start, ask, read, search, list, report, finish, end),
-# for a live view of the swarm (hive-feed on the box follows the file and ships the shape of the work to the public
-# page). Off unless asked for; a scout never waits on it beyond the write.
 EVENTS, EVENTS_LOCK, RUN_ID = None, threading.Lock(), None
 
 
@@ -58,10 +55,6 @@ BRIEFS = {
         "report(path, line, what is wrong). Report real bugs only, not style or missing features, and give the exact "
         "line. When your area is covered, call finish with a one-line summary."),
 }
-# Rules 2 (10-19). The A3B asks for five to ten reads in one turn and reports only after reading its whole area: at 16
-# scouts on 32k all 16 went past the cap within 3-7 turns and reported nothing, and the cap, checked between turns,
-# was overshot by a whole batch of reads. Under rules 2 the brief says how much context there is and to report as it
-# goes, and the loop refuses a read that would overfill the context, so the cap is the same for every model.
 RULES2 = (" Your context holds about {cap} tokens{roll}, so report each bug as soon as you see it, before you read on. "
           "A read that would overfill your context is refused.")
 
@@ -107,8 +100,7 @@ class Target:
         start = max(1, int(start or 1)); n = max(1, min(int(lines or READ_LINES), READ_LINES))
         end = min(len(text), start + n - 1)
         rows = [f"{i:5d}  {text[i - 1]}" for i in range(start, end + 1)]
-        if self.honest:   # rules 2 (10-19): stop where the tool-output cut would, and say so. 150 lines of a file
-            # with long lines pass TOOL_CHARS, and the cut hid ~4% of the target's lines behind a header claiming them
+        if self.honest:
             room, used, keep = TOOL_CHARS - len(f"{path} lines {start}-{end} of {len(text)}\n"), 0, 0
             for row in rows:
                 if used + len(row) + 1 > room and keep:
@@ -152,16 +144,16 @@ def scout(a, target, job):
                 cap=a.cap, roll=f", and only your last {a.rolling} file reads stay in it" if a.rolling else "")
                 if a.rules == 2 else "")}]
     found, t0, ptok, ctok, turns, end, last_prompt, warned = [], time.monotonic(), 0, 0, 0, "max_turns", 0, False
-    read, reads = [], []   # the line ranges read_file returned, and the indices of those tool messages in msgs
-    sent, refused = 0, 0   # the size of the messages last sent (rules 2), and the reads refused for lack of room
-    first = None           # (characters, prompt tokens) of the first request: the scale for the rules-2 estimate
+    read, reads = [], []
+    sent, refused = 0, 0
+    first = None
     emit(job["id"], "start", area=job["area"], cap=a.cap)
     for turns in range(1, a.max_turns + 1):
         try:
             sent = size(msgs)
             emit(job["id"], "ask", turn=turns, ctx=last_prompt)
             r = chat(a.url, a.model, msgs, min(RESERVE, max(256, a.cap - last_prompt)), a.thinking == "on")
-        except urllib.error.HTTPError as e:   # most often: the prompt passed the server's limit
+        except urllib.error.HTTPError as e:
             end = f"http {e.code}"; break
         except Exception as e:
             end = f"error {str(e)[:80]}"; break
@@ -174,7 +166,7 @@ def scout(a, target, job):
         msgs.append({"role": "assistant", "content": m.get("content") or "", **({"tool_calls": calls} if calls else {})})
         if not calls:
             end = "no tool call"; break
-        done, new = False, len(msgs)   # tool messages from here on are this turn's: the model has not seen them yet
+        done, new = False, len(msgs)
         for c in calls:
             name = c["function"]["name"]
             try:
@@ -191,7 +183,7 @@ def scout(a, target, job):
                     m_ = re.match(r".* lines (\d+)-(\d+) of \d+", out) if name == "read_file" else None
                     if m_ and int(m_[2]) >= int(m_[1]):
                         read.append([os.path.relpath(target.path(args.get("path")), target.root), int(m_[1]), int(m_[2])])
-                        reads.append(len(msgs))   # the index of the tool message appended just below
+                        reads.append(len(msgs))
                     if name == "read_file":
                         emit(job["id"], "read", turn=turns, ctx=last_prompt, path=rel(target, args.get("path")),
                              start=int(m_[1]) if m_ else int(args.get("start") or 1), end=int(m_[2]) if m_ else 0)
@@ -205,30 +197,25 @@ def scout(a, target, job):
             msgs.append({"role": "tool", "tool_call_id": c.get("id", name), "content": str(out)[:TOOL_CHARS]})
         if done:
             end = "finish"; break
-        if a.rolling:   # older file reads leave the context; the reports made from them are already recorded (10-18:
-            # at 16 and 32 scouts the 4B's scouts filled 32k with their reads and stopped with their areas half read).
-            # Only reads the model has seen go (10-19: dropping all but the last N of a turn's batch of ten reads hid
-            # eight of them before the model saw them, and counted them as read)
+        if a.rolling:
             for i in reads[:-a.rolling]:
                 if i < new and not msgs[i]["content"].startswith("[dropped"):
                     msgs[i]["content"] = f"[dropped to save context: {msgs[i]['content'].splitlines()[0]}, read earlier; your reports stand]"
         ctx, full = last_prompt, False
-        if a.rules == 2:   # the next prompt: the last one, counted by the server, plus what changed since, estimated
-            # at the characters per token of what this scout added since its first request (the server's counts)
+        if a.rules == 2:
             per = CHARS_PER_TOKEN
             if first and sent - first[0] > 4000 and last_prompt > first[1]:
                 per = min(5.0, max(2.5, (sent - first[0]) / (last_prompt - first[1])))
             ctx = last_prompt + (size(msgs) - sent) / per
-            while ctx + RESERVE > a.cap and reads and reads[-1] >= new:   # this turn's reads, newest first
-                i = reads.pop(); read.pop(); refused += 1; full = not a.rolling   # without rolling no room comes back
+            while ctx + RESERVE > a.cap and reads and reads[-1] >= new:
+                i = reads.pop(); read.pop(); refused += 1; full = not a.rolling
                 head = msgs[i]["content"].splitlines()[0]
                 msgs[i]["content"] = (f"[refused: {head} would overfill your context ({a.cap} tokens). Report what "
                                       "you found in what you have read, then read on.]")
                 ctx = last_prompt + (size(msgs) - sent) / per
-        if turns % 10 == 0:   # progress now and then: the box's watchdog stops an arm whose results/ stay unchanged for
-            # 90 min, and a few large scouts thinking through 100 turns can take that long to finish (10-18)
+        if turns % 10 == 0:
             print(f"{job['id']} turn {turns:3d} ctx {last_prompt:6d} findings {len(found):2d} {time.monotonic() - t0:7.1f}s", flush=True)
-        if ctx + RESERVE > a.cap or full:   # the cap is the loop's, not the model's: one last turn to report
+        if ctx + RESERVE > a.cap or full:
             if warned:
                 end = "cap"; break
             warned = True
@@ -287,7 +274,7 @@ def run(a):
     global EVENTS, RUN_ID
     if a.events:
         EVENTS = open(a.events, "a"); RUN_ID = a.label or os.path.basename(a.out or "run").rsplit(".", 1)[0]
-        sizes = {}   # lines per file, from the slices (split wrote "path lines a-b")
+        sizes = {}
         for j in jobs:
             for s in j["area"]:
                 m_ = re.match(r"(.*) lines (\d+)-(\d+)$", s)
@@ -331,7 +318,7 @@ def grade(a):
     lines = {}
     for f in reports:
         lines.setdefault((f["path"], f["line"]), f)
-    chance = 0.0   # each distinct reported line moved to a random line of its file: expected reports near a planted bug
+    chance = 0.0
     for p, ln in lines:
         try:
             n = sum(1 for _ in open(target.path(p), encoding="utf-8", errors="replace"))
@@ -354,8 +341,7 @@ def grade(a):
     out = {"run": a.run, "summary": s, "found": [[b["path"], b["line"], b["op"]] for b in found],
            "other": [[p, ln, lines[(p, ln)]["finding"]] for p, ln in sorted(false_lines)],
            "distinct_lines": len(lines), "chance": round(chance, 2), "flags": []}
-    if judged is not None:   # (10-19) a hit counts only when the judge says one of its reports names the planted change
-        # (the 4B's 21 hits at 100 scouts held 3 reports of something else that sat within 3 lines of a planted bug)
+    if judged is not None:
         verdicts = {id(b): [judged.get(mkey(b, f)) for f in reports if hit(f, b)] for b in found}
         named = [b for b in found if any(v in ("yes", None) for v in verdicts[id(b)])]
         unjudged = sum(v is None for vs in verdicts.values() for v in vs)
@@ -387,8 +373,6 @@ def grade(a):
               f"area (least {cov[0]:.0%})")
         out.update(read_lines=read_n, saw=len(saw), found_of_saw=sum(b in found for b in saw),
                    area_read_median=round(cov[len(cov) // 2], 3), area_read_min=round(cov[0], 3))
-    # Most scouts ended at the cap: flagged whatever they read (10-19: the A3B's 16 scouts read a median 83% of their
-    # areas in batches of reads, then hit the cap before reporting anything; coverage alone hid that)
     if s["ends"].get("cap", 0) > len(run_["scouts"]) / 2:
         out["flags"].append("CAP-BOUND")
     if out.get("found_named", len(found)) <= chance + 2:
@@ -399,12 +383,6 @@ def grade(a):
     json.dump(out, open(a.run[:-5] + ".grade.json", "w"), indent=1)
 
 
-# Why this wording (10-24, docs/serving-bench.md, Swarm): the first prompt said "guesses about intent are not bugs" to
-# cut noise, and the 27B dismissed logic bugs as guesses: it kept 31 of the 57 planted bugs scouts named and 2 of 11
-# hand-checked real ones. This one judges a line against its own code's evidence (names, messages, the lines beside
-# it), the report's claim rather than the line (a test report of "test" was called a bug for another problem), and
-# drops what no realistic input tells apart: 45 of 57, 6 of 11, and 6 real among 17 kept from a random 500 others
-# (the first: 1 among 5). Showing the lines a report cites changed nothing measured.
 VERIFY = ("A scout reviewing this Python code for bugs reported the finding below. Decide whether the report is right: "
           "the code has the defect the report describes. A different problem than the one reported does not count.\n\n"
           "Judge the code against what the code itself says it should do: its names, comments, docstrings, messages, "
