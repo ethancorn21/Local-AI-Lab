@@ -10,7 +10,7 @@ from frontpage.db import open_db, migrate  # noqa: E402
 from frontpage.__main__ import seed_defaults  # noqa: E402
 from frontpage.pipeline import run_cycle  # noqa: E402
 
-time.sleep(20)   # let the server start (and migrate) first
+time.sleep(20)
 cfg = load_config("config.yaml")
 conn = open_db(f"{cfg.data_dir}/frontpage.db")
 migrate(conn)

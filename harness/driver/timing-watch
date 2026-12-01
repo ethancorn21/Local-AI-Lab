@@ -39,7 +39,7 @@ def git(*a, cwd=TEAM_DIR, check=False):
     return r.stdout
 
 
-def now():   # as the driver's events (date -Iseconds)
+def now():
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
@@ -72,11 +72,10 @@ def checkout(sha):
         git("worktree", "add", "-q", "--detach", WT, sha, check=True)
     else:
         git("checkout", "-q", "--detach", "-f", sha, cwd=WT, check=True)
-        git("clean", "-fdq", cwd=WT)   # untracked files go, ignored ones (models, node_modules) stay
+        git("clean", "-fdq", cwd=WT)
 
 
 def python():
-    # the interpreter of the project's test command: the agent checkout's .venv (same requirements: main is its branch)
     v = os.path.join(SRC, ".venv/bin/python")
     return v if ".venv/bin/python" in os.environ.get("TEST_CMD", "") and os.access(v, os.X_OK) else "python3"
 
@@ -87,13 +86,13 @@ def pytest(args, alone):
         env.pop("AGENT_TEST_LOCK_HELD", None)
         env["AGENT_TEST_LOCK_WAIT"] = os.environ.get("TIMING_ALONE_WAIT", "3600")
     else:
-        env["AGENT_TEST_LOCK_HELD"] = "1"   # the plugin takes no lock: the agents' runs go on
+        env["AGENT_TEST_LOCK_HELD"] = "1"
     t0 = time.time()
     try:
         r = subprocess.run([python(), "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider", *args], cwd=WT, env=env,
                            capture_output=True, text=True, timeout=900)
         out, rc = r.stdout + r.stderr, r.returncode
-    except subprocess.TimeoutExpired as e:   # (its output comes as bytes, text=True or not)
+    except subprocess.TimeoutExpired as e:
         out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
         out, rc = out + "\n(timing-watch: no result within 900 s)", 124
     return rc, out, round(time.time() - t0)
@@ -176,7 +175,7 @@ def check(sha, st):
             rc2, out2, rec["secs_alone"] = pytest(failing or files, alone=True)
             if rc2 in (0, 5):
                 rec["result"], rec["noise"] = "noise", failing
-            elif "agent_testlock: gave up after" in out2:   # ran under load after all: says nothing about the code
+            elif "agent_testlock: gave up after" in out2:
                 rec["result"], rec["busy"] = "busy", sorted(set(FAILED.findall(out2)))
             else:
                 failing = sorted(set(FAILED.findall(out2)))
@@ -184,7 +183,7 @@ def check(sha, st):
                 rec["task"] = open_task(sha, failing, out2, st)
     if rec["result"] == "pass":
         st["last_green"] = sha
-    if rec["result"] != "busy":   # (busy: this code gets another try)
+    if rec["result"] != "busy":
         st.update(key=key, sha=sha, result=rec["result"])
         save_state(st)
     with open(os.path.join(D, "runs.jsonl"), "a") as f:
@@ -201,7 +200,7 @@ def main():
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            open(again, "w").close()   # the running watch takes the newest main when it is done
+            open(again, "w").close()
             return
         try:
             while True:
@@ -214,14 +213,14 @@ def main():
                     break
         finally:
             os.close(fd)
-        if not os.path.exists(again):   # a merge between the last look and the unlock would otherwise go untested
+        if not os.path.exists(again):
             return
 
 
 if __name__ == "__main__":
     try:
         main()
-    except Exception as e:   # a background helper: say what broke where the monitoring looks
+    except Exception as e:
         try:
             event("timing_error", f"{type(e).__name__}: {e}")
         finally:

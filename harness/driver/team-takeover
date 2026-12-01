@@ -43,7 +43,7 @@ import json, re, subprocess, sys
 MEMORY = re.compile(r"^(PROGRESS\.md|DECISIONS(-archive)?\.md|PITFALLS\.md|CODEMAP\.md|codemap/.*|tasks/prep/.*)$")
 TASK_FILE = re.compile(r"^tasks/(\d+)[a-z]*-[^/]*\.md$")
 SUBJECTS = [
-    re.compile(r"^(?:\[driver\] )?(?:prep )?(\d+)[a-z]*(?::|\s)"),     # agent commits, "[driver] 253: ...", "[driver] 240 split ..."
+    re.compile(r"^(?:\[driver\] )?(?:prep )?(\d+)[a-z]*(?::|\s)"),
     re.compile(r"^\[driver\] stall note for (\d+)[a-z]*\b"),
     re.compile(r"^\[driver\] .*\bbefore (?:handing|merging|giving) (\d+)[a-z]*\b"),
 ]
@@ -118,7 +118,7 @@ def attribute(subject, iters):
 def paths(key, base, head, ledger=None):
     iters = iteration_tasks(ledger)
     key = key.lstrip("0") or "0"
-    owners = {}   # path -> set of keys whose commits changed it
+    owners = {}
     log = git("log", "--no-merges", "--format=%x00%H%x09%s", "--name-only", f"{base}..{head}")
     for block in log.split("\0")[1:]:
         head_line, _, files = block.partition("\n")
@@ -135,7 +135,7 @@ def paths(key, base, head, ledger=None):
         if MEMORY.match(p):
             continue
         t = TASK_FILE.match(p)
-        if t:   # task files belong to their task, whoever's commit changed them
+        if t:
             if (t.group(1).lstrip("0") or "0") == key:
                 out.append(p)
             continue
@@ -197,14 +197,14 @@ def cycles(lines):
             continue
         tasks[tid] = (deps.split(), holder, running == "1", speed, touches)
     edges = {t: [d for d in v[0] if d in tasks] for t, v in tasks.items()}
-    for t in tasks:   # a parent waits for its unfinished subtasks
+    for t in tasks:
         if t[-1:].isalpha() and t[:-1] in tasks:
             edges[t[:-1]].append(t)
     for comp in sccs(sorted(tasks, key=task_order), edges):
         if len(comp) == 1 and comp[0] not in edges[comp[0]]:
             continue
         comp.sort(key=task_order)
-        score = {}   # running holder -> (speed, files of the cycle it holds)
+        score = {}
         for t in comp:
             _, holder, running, speed, touches = tasks[t]
             if holder and running:

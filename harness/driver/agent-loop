@@ -1,67 +1,31 @@
 #!/usr/bin/env bash
-# agent-loop <project dir> : run fresh Pi sessions, one step each, until the task queue is empty or a guard trips.
-# Each iteration: pick task -> pi (reads AGENTS.md + memory files) -> one step -> memory + commit -> exit.
-# The driver is plain bash (no model): it picks tasks, verifies "done" claims, and stops runaway loops.
-# Guards (env overrides): MAX_ITERS, ITER_TIMEOUT (seconds), NO_PROGRESS_LIMIT (iterations without an agent commit).
-# Test command: TEST_CMD env, else `npm test` if package.json exists, else `python3 -m pytest -q` (re-checked before
-# every test run: planning may create package.json).
-# A project can start as a folder with only a GOAL.md: the driver sets it up and writes a planning task (000); when the
-# queue runs dry it runs a goal check (999) that adds tasks for whatever GOAL.md asks that is missing; an edited
-# GOAL.md reopens the planning task with the change.
-# Every iteration appends one JSON line to .agent/iterations.jsonl: the harness configuration it ran under + its outcome.
-# DECISIONS.md entries of done tasks are moved to DECISIONS-archive.md by `decisions-archive` (one index line per task).
-# Tasks: the agent owns how work is split (subtasks tasks/<id><letter>-*.md, worked before their parent, which comes
-# back once they are all finished) and may add tasks; `task-audit` keeps the human's acceptance boxes (tasks present at
-# loop start) as the definition of done and reports new tasks, changed criteria and `## Proposed changes` to the log.
-# CODEMAP.md is regenerated from the code by `codemap-gen` before every iteration.
-# To stop cleanly between iterations (e.g. to change the harness): touch .agent/PAUSE; remove it before restarting.
-# Requests to the human (the agent's ask_human tool, .agent/asks/): a blocking one makes its task wait while the loop
-# works on other tasks; answered, that task runs next. With nothing else to do the loop waits (never exits) and the
-# doorbell pings the human when the wait starts and every ASK_REMIND_HOURS after.
-# Team mode (several agents on one project, set up by `agent-team`): a worktree's .agent/team.env sets TEAM_DIR (the
-# main checkout) and AGENT_ID; agent-team-lib then adds claims, dependencies, file-overlap checks, syncing with main and
-# merging accepted tasks into main. Without team.env nothing changes.
 set -uo pipefail
 DRIVER_FILE=$(realpath "${BASH_SOURCE[0]}")
 P=$(realpath "${1:?usage: agent-loop <project dir>}")
 [ -f "$P/.agent/team-main" ] && { echo "$P is the main checkout of a team project: start the team with agent-team start" >&2; exit 1; }
 if [ -z "${TEAM_DIR:-}" ] && [ -f "$P/.agent/team.env" ]; then set -a; . "$P/.agent/team.env"; set +a; fi
-# The human's settings for one project, kept outside the repo (never in an agent's checkout):
-# ~/.agent-kit/projects/<name>.env, <name> = the project folder (a team's main checkout). Example: USER_TESTS (below).
 PROJECT_ENV=$HOME/.agent-kit/projects/$(basename "${TEAM_DIR:-$P}").env
 if [ -f "$PROJECT_ENV" ]; then set -a; . "$PROJECT_ENV"; set +a; fi
 MAX_ITERS=${MAX_ITERS:-200}
 ITER_TIMEOUT=${ITER_TIMEOUT:-2700}
 NO_PROGRESS_LIMIT=${NO_PROGRESS_LIMIT:-5}
-STALL_KILL=${STALL_KILL:-900}   # a session whose output has not grown for this many seconds is stopped (watchdog)
-STALL_SESSIONS=${STALL_SESSIONS:-8}   # a task still unfinished after this many sessions is logged as STALLED (and every 4 after)
-ASK_REMIND_HOURS=${ASK_REMIND_HOURS:-6}   # doorbell reminder interval while a blocking request to the human is open
-export ASK_AUTO_MIN=${ASK_AUTO_MIN:-120}   # requests still open after this many minutes with nothing else to build: the agent goes ahead with its own recommendation (0: never)
-GOAL_CHECKS=${GOAL_CHECKS:-3}   # goal-check rounds per GOAL.md version before the loop stops for the human
+STALL_KILL=${STALL_KILL:-900}
+STALL_SESSIONS=${STALL_SESSIONS:-8}
+ASK_REMIND_HOURS=${ASK_REMIND_HOURS:-6}
+export ASK_AUTO_MIN=${ASK_AUTO_MIN:-120}
+GOAL_CHECKS=${GOAL_CHECKS:-3}
 LLM_URL=${LLM_URL:-http://127.0.0.1:8080}
-# Where hand-over notes live. progress: PROGRESS.md, a snapshot rewritten every session. task (default): the "## Hand-over"
-# section of the task being worked on (a subtask also reads its parent's); PROGRESS.md becomes a driver-generated
-# overview, and anything the agent still writes there is moved into its task's hand-over (counted in the ledger).
-HANDOVER_MODE=${HANDOVER_MODE:-task}   # default since 2026-09-28 (A/B: as reliable as PROGRESS.md, and merges cleanly for two agents)
-export WRAPUP_HANDOVER=$HANDOVER_MODE   # the hand-over extension words its message for the mode
-VIEWER=${VIEWER:-json}           # json (default): headless, watch with agent-watch; tui: Pi's own TUI in tmux window $AGENT_TMUX
+HANDOVER_MODE=${HANDOVER_MODE:-task}
+export WRAPUP_HANDOVER=$HANDOVER_MODE
+VIEWER=${VIEWER:-json}
 AGENT_TMUX=${AGENT_TMUX:-main:agent}
-THINKING=${THINKING:-xhigh}  # Pi level; models.json maps it to Qwen3.8's reasoning_effort
-# The agent harness: pi (default) or omp (Oh My Pi, a Pi fork). omp runs headless (print mode, JSON events) with the
-# same extensions loaded through --hook; its thinking level "high" = thinking on (the chat template's default effort
-# is xhigh, the same as Pi's setting here).
+THINKING=${THINKING:-xhigh}
 AGENT_CMD=${AGENT_CMD:-pi}
 [ "$AGENT_CMD" = omp ] && VIEWER=json
 export PI_SKIP_VERSION_CHECK=1
 export PATH="$HOME/.npm-global/bin:$HOME/bin:$PATH"
 cd "$P" || exit 1
-# Each loop's temp files go to its own folder, emptied before every iteration and when the loop ends. ancient-works
-# 2026-10-11: the VM's 48 GB disk filled (13 GB in /tmp: pytest kept each run's copies of a 549 MB data tree, and the
-# agents' smoke-test folders were never removed); every agent's sessions then died at once ("Out of diskspace"). A
-# short path on purpose: a unix socket in a test's temp dir must stay under 108 bytes.
 export TMPDIR=/tmp/loop-$(basename "$P")
-# pytest keeps its last 3 runs' temp dirs by default, and one session runs the tests many times: 8.8 GB in 15 minutes
-# on ancient-works the same morning. One run, and only failed tests' dirs (pytest >= 7.3).
 export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }-o tmp_path_retention_count=1 -o tmp_path_retention_policy=failed"
 tmp_reset() { rm -rf "${TMPDIR:?}"; mkdir -p "$TMPDIR"; }
 tmp_reset
@@ -71,42 +35,30 @@ LEDGER=.agent/iterations.jsonl
 log() { echo "$(date '+%F %T') $*" | tee -a "$LOG"; }
 [ -n "${TEAM_DIR:-}" ] && . "$HOME/bin/agent-team-lib"
 
-# One loop per project, and never start while a previous loop's agent is still running.
-# fd 9 holds the lock. Children get it closed (9>&-): an agent that outlives a killed loop must not keep the lock, or a
-# restarted loop fails the flock instead of reaching the wait below.
 exec 9> .agent/loop.lock
 flock -n 9 || { echo "another agent-loop is running on $P" >&2; exit 1; }
-# The running session's pid is recorded in .agent/pi.pid (text matching with pgrep -f is fooled by any process whose
-# command line merely mentions pi, including the check itself).
 while [ -f .agent/pi.pid ] && kill -0 "$(cat .agent/pi.pid)" 2>/dev/null; do log "waiting for running agent session (pid $(cat .agent/pi.pid))"; sleep 30; done
 
-# One project per GPU (2026-10-06, the human: "if all GPUs are pointed at one singular project, then that's what should
-# be getting done", the other loops closed out). The model server URL stands for the GPU. A loop that starts on a GPU
-# a loop of ANOTHER project holds pauses that loop (.agent/PAUSE: it stops after its current session, so no work is
-# lost and the GPU does not sit idle) and waits until it has exited. Agents of one team share their GPUs as configured.
-# The newest start wins: a loop pauses only rivals that started before it (two starts at once: the later one stays).
-# Leases are pid files (GPU_LEASES/<gpu>/<pid>: group, project, start time), not a held lock: an agent's child processes would
-# inherit a lock fd and keep the GPU taken after the loop died. A lease whose pid no longer runs agent-loop is stale.
 GPU_LEASES=${GPU_LEASES:-$HOME/.agent-kit/gpu}
 GPU_DIR=$GPU_LEASES/$(sed -E 's#^[a-z]+://##; s#/.*##; s#[^A-Za-z0-9.-]#_#g' <<<"$LLM_URL")
 MY_GROUP=${TEAM_DIR:-$P}
-gpu_rivals() {  # pid<TAB>start<TAB>project of live loops of other projects holding this GPU
+gpu_rivals() {
   local f pid
   for f in "$GPU_DIR"/[0-9]*; do
     [ -f "$f" ] || continue; pid=${f##*/}; [ "$pid" = $$ ] && continue
     if ! { kill -0 "$pid" 2>/dev/null && tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'agent-loop'; }; then
-      rm -f "$f"; continue; fi   # stale: the loop is gone (or its pid was reused)
+      rm -f "$f"; continue; fi
     [ "$(sed -n 1p "$f")" = "$MY_GROUP" ] || printf '%s\t%s\t%s\n' "$pid" "$(sed -n 3p "$f")" "$(sed -n 2p "$f")"
   done
 }
 take_gpu() {
   local t0 pid start proj me; me=$(date +%s%N)
-  mkdir -p "$GPU_DIR"; printf '%s\n%s\n%s\n' "$MY_GROUP" "$P" "$me" > "$GPU_DIR/$$"   # claim first: a loop starting later sees us
+  mkdir -p "$GPU_DIR"; printf '%s\n%s\n%s\n' "$MY_GROUP" "$P" "$me" > "$GPU_DIR/$$"
   trap 'rm -f "$GPU_DIR/$$"' EXIT
   [ -z "$(gpu_rivals)" ] && return 0
   t0=$(date +%s)
   while IFS=$'\t' read -r pid start proj; do
-    [ "${start:-0}" -lt "$me" ] || continue   # a newer start pauses us instead
+    [ "${start:-0}" -lt "$me" ] || continue
     [ -d "$proj/.agent" ] && touch "$proj/.agent/PAUSE"
     log "GPU $LLM_URL: the loop of $proj (pid $pid) was using it - paused it (it stops after its current session); waiting for it to exit"
   done < <(gpu_rivals)
@@ -127,32 +79,26 @@ pick_test_cmd() {
   elif [ -x .venv/bin/python ]; then TEST_CMD=".venv/bin/python -m pytest -q"
   else TEST_CMD="python3 -m pytest -q"; fi
 }
-# Python packages a project pins in requirements.txt (every version and hash, AGENTS.md) live in its virtualenv .venv
-# (gitignored; each checkout of a team project has its own). Rebuilt from scratch whenever requirements.txt changes,
-# with --require-hashes so an unpinned or altered package fails instead of installing; it sees the system packages.
 ensure_venv() {
   [ -f requirements.txt ] || return 0
   local want; want=$(sha256sum < requirements.txt | cut -c1-16)
   [ -x .venv/bin/python ] && [ "$(cat .venv/.requirements-sha 2>/dev/null)" = "$want" ] && return 0
-  [ -f ".agent/venv-failed-$want" ] && return 0   # this requirements.txt already failed: no retry until it changes
+  [ -f ".agent/venv-failed-$want" ] && return 0
   mkdir -p .agent/reports
   if rm -rf .venv && python3 -m venv --system-site-packages .venv > .agent/reports/venv.txt 2>&1 \
      && timeout 900 .venv/bin/pip install -q --require-hashes -r requirements.txt >> .agent/reports/venv.txt 2>&1 9>&- 8>&-; then
     echo "$want" > .venv/.requirements-sha; log "virtualenv .venv built from requirements.txt ($want)"
   else
-    rm -rf .venv   # tests fall back to the system python, so the missing packages show up as failures
+    rm -rf .venv
     local msg; msg=$(grep -m1 -iE 'error|not match' .agent/reports/venv.txt || grep -v '^[[:space:]]*$' .agent/reports/venv.txt | tail -1)
     log "WARNING: building .venv from requirements.txt failed: ${msg:0:200} - full output .agent/reports/venv.txt"
-    touch ".agent/venv-failed-$want"   # the agents read DECISIONS.md, not the loop log: say it there, once per version
+    touch ".agent/venv-failed-$want"
     printf '\n## %s DRIVER: .venv could not be built from requirements.txt\n    %s\n    Every package needs a pinned version and hash (AGENTS.md, Research and packages); full pip output: .agent/reports/venv.txt\n' \
       "$(date +%F)" "${msg:0:300}" >> DECISIONS.md
   fi
 }
 pick_test_cmd
 
-# ---- Projects that start from GOAL.md ----------------------------------------------------------------------------
-# The human writes GOAL.md in their own words; the agent owns the plan (PLAN.md) and the task queue. Task-audit
-# registers 000 and 999 as the human's (the driver writes them), so their acceptance boxes stay fixed.
 plan_task_text() { cat <<'EOF'
 Status: open
 # 000: Plan the project from GOAL.md
@@ -176,7 +122,7 @@ EOF
 }
 plan_task() {
   local t; t=$(plan_task_text)
-  if [ -n "${TEAM_PLAN:-}${TEAM_DIR:-}" ]; then   # team project: tasks must say what they need and what they touch
+  if [ -n "${TEAM_PLAN:-}${TEAM_DIR:-}" ]; then
     [ -n "${TEAM_PLAN_CRITERIA:-}" ] || . "$HOME/bin/agent-team-lib"
     t=${t/$'\n\n## Notes'/$'\n'"$TEAM_PLAN_CRITERIA"$'\n\n## Notes'}; t+=$'\n'"$TEAM_PLAN_NOTE"
   fi
@@ -200,15 +146,13 @@ The task queue is empty. Check the project against GOAL.md point by point, the w
 EOF
 }
 if [ ! -f AGENTS.md ]; then cp -rn "$HOME/.agent-kit/template/." . && log "project set up from the template"; fi
-[ -e .git ] || git init -q -b "${INIT_BRANCH:-agent/work}"   # -e: in a worktree .git is a file
+[ -e .git ] || git init -q -b "${INIT_BRANCH:-agent/work}"
 if [ -f GOAL.md ] && ! compgen -G "tasks/[0-9]*.md" > /dev/null; then
   plan_task > tasks/000-plan.md; cp GOAL.md .agent/goal.last
   git add -A && git commit -q -m "[driver] project set up from GOAL.md: planning task 000"
   log "no tasks yet: tasks/000-plan.md asks the agent to plan from GOAL.md"
 fi
-[ -n "${AGENT_LOOP_INIT_ONLY:-}" ] && { log "set up only (AGENT_LOOP_INIT_ONLY)"; exit 0; }   # agent-team init
-# GOAL.md edited since the last plan: reopen the planning task with the change (before the hand-over section, which
-# stays last).
+[ -n "${AGENT_LOOP_INIT_ONLY:-}" ] && { log "set up only (AGENT_LOOP_INIT_ONLY)"; exit 0; }
 goal_changed() {
   [ -f GOAL.md ] && [ -f .agent/goal.last ] && [ -f tasks/000-plan.md ] || return 0
   cmp -s GOAL.md .agent/goal.last && return 0
@@ -236,13 +180,10 @@ PY
   git add -A && git commit -q -m "[driver] GOAL.md changed: planning task reopened"
   log "GOAL.md changed: tasks/000-plan.md reopened to re-plan"
 }
-# The queue ran dry: before stopping, a goal check (999) compares the project with GOAL.md and adds tasks for what is
-# missing. The loop stops after a check that added nothing, or after GOAL_CHECKS rounds for the same GOAL.md.
-# Prints the task to run next, or nothing (log lines go to stderr: the caller captures stdout).
 goal_check_next() {
   local gc=tasks/999-goal-check.md sha n sha_="" rounds=0 start=0 added=-1
   [ -f GOAL.md ] || return 0
-  sha=$(sha256sum < GOAL.md | cut -c1-16); n=$(ls tasks/[0-9]*.md 2>/dev/null | grep -vc '/999-')   # 999 itself not counted
+  sha=$(sha256sum < GOAL.md | cut -c1-16); n=$(ls tasks/[0-9]*.md 2>/dev/null | grep -vc '/999-')
   [ -f .agent/goal-check ] && . .agent/goal-check
   [ "$sha_" = "$sha" ] || { rounds=0; added=-1; }
   if [ -f "$gc" ] && [ "$(status_of "$gc")" = done ] && [ "$sha_" = "$sha" ] && [ "$added" -eq 0 ]; then
@@ -254,25 +195,20 @@ goal_check_next() {
   rounds=$((rounds + 1))
   if [ -f "$gc" ]; then sed -i -e '1s/.*/Status: open/' -e 's/^- \[x\]/- [ ]/' "$gc"; else goal_check_task > "$gc"; fi
   printf 'sha_=%s\nrounds=%s\nstart=%s\nadded=-1\n' "$sha" "$rounds" "$n" > .agent/goal-check
-  task-audit init "$gc" > /dev/null 2>&1   # 999 alone is registered as the human's, like 000
+  task-audit init "$gc" > /dev/null 2>&1
   git add -A && git commit -q -m "[driver] queue empty: goal check round $rounds"
   log "queue empty: goal check round $rounds against GOAL.md" >&2
   echo "$gc"
 }
 
-# Harness stamp. Each iteration records exactly which configuration produced it, so a change to AGENTS.md, the driver,
-# Pi or the server can be attributed later. Every config file is kept once under its sha256 in .agent/harness/, so the
-# configurations of any two iterations can be diffed. The server is seen only through /props (this VM cannot reach
-# aibox): model, build, context size and speculative decoding type are visible; offload and KV cache flags are not.
-keep() {  # keep < content : store content under its sha256, print the sha
+keep() {
   local t s; t=$(mktemp -p .agent/harness); cat > "$t"; s=$(sha256sum < "$t" | cut -c1-64)
   if [ -e ".agent/harness/$s" ]; then rm -f "$t"; else mv "$t" ".agent/harness/$s"; fi; echo "$s"
 }
 masked() { jq 'walk(if type == "object" then with_entries(if (.key | test("apikey|secret|password"; "i")) then .value = "***" else . end) else . end)' "$1"; }
-DRIVER_SHA=$(cat "$DRIVER_FILE" ${TEAM_DIR:+"$HOME/bin/agent-team-lib"} | keep)  # hashed at start: the file may be replaced while this copy keeps running
-harness_stamp() {  # sets HARNESS (compact JSON) and HARNESS_ID (12 hex)
+DRIVER_SHA=$(cat "$DRIVER_FILE" ${TEAM_DIR:+"$HOME/bin/agent-team-lib"} | keep)
+harness_stamp() {
   local pc=${PI_CODING_AGENT_DIR:-$HOME/.pi/agent} props models f vllm notes=$HOME/.agent-kit/server-notes.json
-  # llama-server answers /props; vLLM answers /version + /v1/models (and a JSON 404 on /props, hence the select).
   props=$(curl -s -m 5 "$LLM_URL/props" | jq -S 'select(.model_path) | del(.is_sleeping)' 2>/dev/null)
   vllm=$({ curl -s -m 5 "$LLM_URL/version"; curl -s -m 5 "$LLM_URL/v1/models"; } | jq -s -S -c \
     'if length == 2 and (.[0].version // null) != null then {version: .[0].version, model: (.[1].data[0] | {id, max_model_len})} else null end' 2>/dev/null)
@@ -309,20 +245,12 @@ harness_stamp() {  # sets HARNESS (compact JSON) and HARNESS_ID (12 hex)
   HARNESS_ID=$(sha256sum <<<"$HARNESS" | cut -c1-12)
 }
 
-# A task's status: the first word after `Status:` on its first line, lowercased ("Status: Done (verified)" -> done).
-# Every reader in the harness uses this rule (decisions-archive, sprint-progress, team-carve, task-audit, the console's
-# shipper): they disagreed until 2026-10-08 (refactor map, card 2), so one file read as done by one tool and open by another.
 status_of() { head -1 "$1" | sed -nE 's/^[[:space:]]*Status:[[:space:]]*([A-Za-z-]+).*/\1/Ip' | tr 'A-Z' 'a-z'; }
 task_id() { basename "$1" .md | cut -d- -f1; }
-# Sessions a task has run since it last finished (0 after an accepted done): a reopened task, such as a re-plan after
-# a GOAL.md change, starts again from 0 for the split nudge and the STALLED flag.
 task_runs() {
   jq -s --arg t "$1" 'reduce (.[] | select(.task == $t)) as $e (0;
     if $e.kind == "prep" then . elif $e.status_after == "done" and $e.verify != "rejected" then 0 else . + 1 end)' "$LEDGER" 2>/dev/null || echo 0
 }
-# Subtasks of task 025 are tasks/025a-*.md, 025b-*.md (and theirs 025aa-*.md). A task with unfinished subtasks waits for
-# them whatever its own status says (the agent may forget to set `split`); once all are done or dropped it is workable
-# again, so its own acceptance boxes get checked.
 pending_subtasks() {
   local f n=0
   for f in tasks/"$1"[a-z]*-*.md; do [ -f "$f" ] || continue
@@ -331,29 +259,27 @@ pending_subtasks() {
   echo "$n"
 }
 has_subtasks() { compgen -G "tasks/$1[a-z]*-*.md" > /dev/null; }
-workable() {  # workable <file> in-progress|open|any
+workable() {
   local s; s=$(status_of "$1")
-  grep -qxF -- "$1" <<<"${WAITING:-}" && return 1   # waits for the human's answer to a request
+  grep -qxF -- "$1" <<<"${WAITING:-}" && return 1
   [ "$(pending_subtasks "$(task_id "$1")")" -eq 0 ] || return 1
-  case $s in open|in-progress|split|done|dropped) ;; *) dead_status "$1" && s=in-progress ;; esac   # see dead_status
+  case $s in open|in-progress|split|done|dropped) ;; *) dead_status "$1" && s=in-progress ;; esac
   case $2 in
     in-progress) [ "$s" = in-progress ] ;;
     open) [ "$s" = open ] || [ "$s" = split ] ;;
     *) [ "$s" = in-progress ] || [ "$s" = open ] || [ "$s" = split ] ;;
   esac || return 1
-  [ -z "${TEAM_DIR:-}" ] || [ -n "${TEAM_IGNORE:-}" ] || team_workable "$1"   # claims, dependencies, file overlap
+  [ -z "${TEAM_DIR:-}" ] || [ -n "${TEAM_IGNORE:-}" ] || team_workable "$1"
 }
 next_task() {
   local f
-  if [ -n "${TEAM_DIR:-}" ] && [ -z "${TEAM_IGNORE:-}" ]; then   # a team: its own claims first, then the critical path (agent-team-lib)
+  if [ -n "${TEAM_DIR:-}" ] && [ -z "${TEAM_IGNORE:-}" ]; then
     for f in $(team_pick_order); do workable "$f" any && { echo "$f"; return; }; done; return
   fi
   for f in tasks/[0-9]*.md; do [ -f "$f" ] && workable "$f" in-progress && { echo "$f"; return; }; done
   for f in tasks/[0-9]*.md; do [ -f "$f" ] && workable "$f" open && { echo "$f"; return; }; done
 }
-# New tasks, changed human criteria and proposals go to the loop log (task-audit prints one line per finding).
 task_scan() { task-audit scan 2>&1 | while IFS= read -r l; do log "$l"; done; }
-# CODEMAP.md is generated from the code (header comments + exports); nobody maintains it by hand.
 codemap_sync() {
   codemap-gen .
   case $? in
@@ -362,11 +288,10 @@ codemap_sync() {
     *) log "WARNING: codemap-gen failed - CODEMAP.md left unchanged ($1)" ;;
   esac
 }
-agent_commits() { git log --first-parent --oneline --invert-grep --grep='^\[driver\]' | wc -l; }   # first parent: not the other agents' commits merged in
+agent_commits() { git log --first-parent --oneline --invert-grep --grep='^\[driver\]' | wc -l; }
 commit_leftovers() {
   if [ -n "$(git status --porcelain)" ]; then git add -A && git commit -q -m "[driver] $1"; log "driver committed: $1"; fi
 }
-# Move DECISIONS.md entries of done tasks to the archive (and back for reopened tasks). Refuses rather than lose text.
 archive_sync() {
   pitfalls_sync "$1"
   decisions-archive .
@@ -377,8 +302,6 @@ archive_sync() {
     *) log "WARNING: decisions-archive failed - DECISIONS.md left unchanged ($1)" ;;
   esac
 }
-# A project with PITFALLS.md (the lasting facts, searched rather than read whole): PITFALL entries written to
-# DECISIONS.md move there and its contents block is regenerated. Projects without one are left as they were.
 pitfalls_sync() {
   [ -f PITFALLS.md ] || return 0
   pitfalls-sync .
@@ -390,10 +313,6 @@ pitfalls_sync() {
   esac
 }
 
-# Test suite gate. Runs the suite; on failure runs it once more: a failure that disappears on rerun is FLAKY (logged
-# as a warning, never used to reopen a task); a failure that repeats is real. Sets TEST_REPORT for the log/reason.
-# Model server health: sessions against a dead server fail instantly and would trip NO_PROGRESS_LIMIT overnight
-# (e.g. after the AI box's overheat guard stops the container). Wait for it instead, with backoff.
 server_ok() { curl -sf -m 10 "$LLM_URL/v1/models" > /dev/null 2>&1; }
 wait_for_server() {
   server_ok && return 0
@@ -407,13 +326,8 @@ wait_for_server() {
   done
   log "model server back after $(( ($(date +%s) - t0) / 60 )) min"
 }
-# Requests to the human (.agent/asks/<n>.md, filed by the ask_human tool, answered with agent-talk). A blocking request
-# makes only its own task wait: the loop works on other tasks meanwhile and comes back to that one first once the
-# human has answered. Tasks the agent sets to blocked while a request is open are recorded as waiting on it
-# (<n>.waiters) and resume with it. Only when nothing else can be worked on does the loop wait; it never exits with a
-# request open, and a message typed in agent-watch also ends the wait. Nothing about a request leaves the VM.
 ask_field() { sed -n "s/^$2: //p" "$1" | head -1; }
-withdraw_asks_of() {  # withdraw_asks_of <task file> : a finished task's open requests are moot (answering one would reopen it)
+withdraw_asks_of() {
   local a
   for a in $(asks_with open); do
     [ "$(ask_field "$a" task)" = "$1" ] || continue
@@ -422,7 +336,7 @@ withdraw_asks_of() {  # withdraw_asks_of <task file> : a finished task's open re
   done
   return 0
 }
-asks_with() {  # asks_with <status> [blocking] : request files with that status (and blocking: yes)
+asks_with() {
   local f
   for f in .agent/asks/[0-9]*.md; do
     [ -f "$f" ] && [ "$(ask_field "$f" status)" = "$1" ] || continue
@@ -432,16 +346,10 @@ asks_with() {  # asks_with <status> [blocking] : request files with that status 
   return 0
 }
 waiting_tasks() { local a; for a in $(asks_with open blocking); do ask_field "$a" task; done | sort -u; }
-# A task waits as blocked only while a request to the human about it is open (or answered, not yet read): the answer is
-# what resumes it, and nothing else ever picks a blocked task. frontpage 2026-10-07: 257 was set blocked "pending the
-# human's answer", but the request was left for the next session (ask_human is off during a hand-over), and a next
-# session never came. AGENTS.md's stuck rule ("3rd failed attempt: set blocked, stop") led to the same dead end. A
-# status the driver does not know is one too. Such a task counts as in-progress (workable), and when picked it is set
-# in-progress and its session is told why (revive_task).
-dead_status() {  # dead_status <task file>
+dead_status() {
   local s w a; s=$(status_of "$1")
   case $s in open|in-progress|split|done|dropped) return 1 ;; blocked) ;; *) return 0 ;; esac
-  for w in . $([ -n "${TEAM_DIR:-}" ] && team_checkouts); do   # in a team the request may be in the checkout that filed it
+  for w in . $([ -n "${TEAM_DIR:-}" ] && team_checkouts); do
     for a in "$w"/.agent/asks/[0-9]*.md; do
       [ -f "$a" ] || continue
       case $(ask_field "$a" status) in open|answered) ;; *) continue ;; esac
@@ -450,7 +358,7 @@ dead_status() {  # dead_status <task file>
   done
   return 0
 }
-revive_task() {  # revive_task <task file> : a picked task with a dead status goes in-progress; prints the prompt's note
+revive_task() {
   local s; s=$(status_of "$1"); dead_status "$1" || return 0
   if head -1 "$1" | grep -qi '^Status:'; then sed -i '1s/.*/Status: in-progress/' "$1"; else sed -i '1i Status: in-progress' "$1"; fi
   git add "$1" && git commit -q -m "[driver] $(task_id "$1"): status '$s' with no request to the human open - set in-progress"
@@ -459,7 +367,6 @@ revive_task() {  # revive_task <task file> : a picked task with a dead status go
   printf '%s' " UNBLOCKED: this task's status was \`$s\`, but no request to the human about it was open, and only the answer to one resumes a waiting task: nothing would ever have picked it up again. The driver set it in-progress. If you need the human to decide or do something, file the request with ask_human first thing this session, with your recommendation (the task then waits for the answer while other work goes on); otherwise carry on with the task."
 }
 inbox_pending() { compgen -G ".agent/inbox/[0-9]*.md" > /dev/null; }
-# The task of the first answered request, set runnable again (with its waiters) so it goes next; prints its file.
 answered_first() {
   local a t w
   for a in $(asks_with answered); do
@@ -476,69 +383,53 @@ answered_first() {
     [ -f "$t" ] && workable "$t" in-progress && { echo "$t"; return; }
   done
 }
-# Lab v2 (docs/lab-v2.md; the owner, 2026-10-11: "I just want this orchestration madness to stop. It is too locked down
-# in rigid code"): a lead decides who builds what. `lab run` writes a job, one task, to .agent/job. The worker builds
-# only that task and the subtasks it splits it into, with no claims of others, file overlap or pick order in the way,
-# until it is done, waits on a request to the human, or makes no progress in JOB_NO_PROGRESS sessions; then it writes
-# why to the lead journal and waits for the next job. While the lead's lock is fresh a worker without a job waits: no
-# prep, no carve, no picking. A stale lock (no `lab` call for LEAD_STALE_MIN) hands the project back to the team rules.
-# A GOAL.md change no longer reopens 000 by itself while a lead leads: the lead runs 000 as a job.
 LEAD_DIR=$HOME/.agent-kit/lead
 LEAD_STALE_MIN=${LEAD_STALE_MIN:-30}
 JOB_NO_PROGRESS=${JOB_NO_PROGRESS:-3}
-# sessions in a row whose commits touch only the task file and notes: higher, since a real investigation writes notes
-# only for 2 sessions at times (ancient-works c on 301 and 302a, 2026-10-11) while a stuck one goes on for 8+ (a on 206)
 JOB_NOTES_ONLY=${JOB_NOTES_ONLY:-5}
 lead_project() { basename "${TEAM_DIR:-$P}"; }
-lead_fresh() {  # true while a lead holds this project; prints "<holder> <minutes since its last lab call>"
+lead_fresh() {
   local h t; read -r h t < "$LEAD_DIR/$(lead_project).lock" 2>/dev/null || return 1
   [[ ${t:-} =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - t )) -lt $((LEAD_STALE_MIN * 60)) ] || return 1
   echo "$h $(( ($(date +%s) - t) / 60 ))"
 }
 lead_mode() { [ -f .agent/job ] || lead_fresh > /dev/null; }
-journal() {  # journal <event> <task> <detail> : one line in the lead journal (lab board, the console's Lead pane)
+journal() {
   mkdir -p "$LEAD_DIR"
   jq -cn --arg t "$(date -Iseconds)" --arg w "${AGENT_ID:-}" --arg p "$(lead_project)" --arg e "$1" --arg k "$2" --arg d "$3" \
     '{time: $t, who: ("worker " + $w), project: $p, event: $e, task: $k, detail: $d}' >> "$LEAD_DIR/journal.jsonl"
 }
 job_task() { head -1 .agent/job 2>/dev/null; }
-job_pick() {  # sets task to the job's next step, or JOB_END to why the job is over
+job_pick() {
   local j f id
   task="" JOB_END=""
   j=$(job_task); id=$(task_id "$j")
-  # by number, not by name: an agent may rename its task file (ancient-works 2026-10-11: a's session turned
-  # 204-van-deventer.md into 204-van_deventer.md, and the job ended as "no such task")
   [ -f "$j" ] || j=$(compgen -G "tasks/$id-*.md" | head -1)
-  # a worker waiting for the lead does not sync with main; the lead may have just written the task there
-  # (ancient-works 2026-10-11: 302 committed to main after c started waiting ended as "no such task")
   [ -f "$j" ] || { [ -n "${TEAM_DIR:-}" ] && team_sync; j=$(job_task); [ -f "$j" ] || j=$(compgen -G "tasks/$id-*.md" | head -1); }
   [ -f "$j" ] || { JOB_END="no such task: $(job_task)"; return; }
   case $(status_of "$j") in done|dropped) JOB_END=$(status_of "$j"); return ;; esac
   WAITING=$(waiting_tasks)
   f=$(answered_first); case $f in "$j"|tasks/"$id"[a-z]*) task=$f; return ;; esac
-  for f in tasks/"$id"[a-z]*-*.md "$j"; do   # its subtasks first, then the task itself
+  for f in tasks/"$id"[a-z]*-*.md "$j"; do
     [ -f "$f" ] && TEAM_IGNORE=1 workable "$f" any && { task=$f; return; }
   done
   if grep -qE "^tasks/$id([a-z][^/]*)?-" <<<"$WAITING"; then JOB_END="waiting on a request to the human"
   else JOB_END="nothing workable (status $(status_of "$j"))"; fi
 }
-job_end() {  # job_end <reason> : the job is over; the worker reports it and waits for the next one
+job_end() {
   local j; j=$(job_task)
   log "job ended: $j - $1"; journal job_ended "$j" "$1"
   printf '%s\t%s\t%s\n' "$(date -Iseconds)" "$j" "$1" > .agent/job-ended; rm -f .agent/job
 }
-lead_wait() {  # one wait step for the lead's next job
+lead_wait() {
   [ -n "${LEAD_WAITING:-}" ] || { LEAD_WAITING=1; log "waiting for a job from the lead ($(lead_fresh | cut -d' ' -f1))"; journal waiting "" "no job"; }
   [ -n "${TEAM_DIR:-}" ] && { team_beat; bgv_collect; }
   [ -f .agent/PAUSE ] && { log "PAUSE file found while waiting for the lead - stopping"; exit 0; }
   sleep "${LEAD_POLL_S:-30}"
 }
-# Nothing to work on while requests are open: wait for a new answer, or a message when a task could take it.
 wait_for_human() {
   local t0 last now a0 key rung
   a0=$(asks_with answered)
-  # The doorbell rings once per set of open requests, then every ASK_REMIND_HOURS: a team agent comes back to this wait
-  # after every prep session and would otherwise ring each time.
   key=$(echo $(asks_with open)); rung="doorbell already rang for these"
   if [ "$(sed -n 1p .agent/asks-rung 2>/dev/null)" != "$key" ] || [ $(( $(date +%s) - $(sed -n 2p .agent/asks-rung 2>/dev/null || echo 0) )) -ge $((ASK_REMIND_HOURS * 3600)) ]; then
     rung=$(ring-doorbell); printf '%s\n%s\n' "$key" "$(date +%s)" > .agent/asks-rung
@@ -548,7 +439,7 @@ wait_for_human() {
   t0=$(date +%s); last=$t0
   while [ "$(asks_with answered)" = "$a0" ] && [ -n "$(asks_with open)" ] && ! { [ -n "$WAITING" ] && inbox_pending; }; do
     [ -f .agent/PAUSE ] && { log "PAUSE file found while waiting for the human - stopping"; exit 0; }
-    [ -n "${TEAM_DIR:-}" ] && { team_beat; team_takeover_answer; }   # a faster agent may take a parked claim meanwhile
+    [ -n "${TEAM_DIR:-}" ] && { team_beat; team_takeover_answer; }
     sleep 30; now=$(date +%s)
     ask_deadline && break
     if [ $((now - last)) -ge $((ASK_REMIND_HOURS * 3600)) ]; then
@@ -557,14 +448,7 @@ wait_for_human() {
   done
   log "the wait for the human ended after $(( ($(date +%s) - t0) / 60 )) min"
 }
-# Deadline (2026-10-06: both frontpage agents sat 10-15 h on two requests while the human was busy): once the loop has
-# had nothing to build for ASK_AUTO_MIN minutes with requests open, it answers them itself - go ahead with the
-# recommendation the agent wrote into the request - and tells the human, who can still override (an answer to a closed
-# request reaches the agent as a message). A request marked human-only (hardware, a credential, money, an account,
-# anything outside this VM: things the agent cannot do whatever it decides) keeps waiting. The clock
-# (.agent/asks-idle-since) starts when the loop first finds nothing to build with a request open, keeps running through
-# prep sessions and team waits (neither is real progress), and is cleared when the loop takes real work.
-ask_deadline() {  # true when it answered at least one request just now
+ask_deadline() {
   local since now a done_="" nums=""
   [ "${ASK_AUTO_MIN:-0}" -gt 0 ] || return 1
   [ -f .agent/asks-idle-since ] || { date +%s > .agent/asks-idle-since; return 1; }
@@ -585,7 +469,6 @@ ask_deadline() {  # true when it answered at least one request just now
   log "no answer from the human after $ASK_AUTO_MIN min with nothing else to build: decided$done_ on the agent's recommendation; $(printf 'Decided request(s)%s myself after %s min with no answer and nothing else to build: the agent goes ahead with the option it recommended. Answer the request in the app to override; it reaches the agent as a message.' "$nums" "$ASK_AUTO_MIN" | ring-doorbell --info)"
   return 0
 }
-# agent-talk holds the loop with .agent/TALK while the human talks with an agent in this project.
 wait_for_talk() {
   [ -f .agent/TALK ] || return 0
   log "the human is talking with an agent in this project (agent-talk) - waiting"
@@ -599,9 +482,7 @@ wait_for_talk() {
     sleep 30
   done
 }
-# Driver notes in DECISIONS.md stay short (every agent reads that file): a list goes in as its first 8 lines plus a
-# pointer; the whole list is kept in .agent/reports/<name>.txt for the agent to read when it needs it.
-compact_list() {  # compact_list <name> < lines
+compact_list() {
   local all n; all=$(sed '/^[[:space:]]*$/d'); n=$(grep -c . <<<"$all")
   mkdir -p .agent/reports; printf '%s\n' "$all" > ".agent/reports/$1.txt"
   head -8 <<<"$all" | sed 's/^/    /'
@@ -610,36 +491,27 @@ compact_list() {  # compact_list <name> < lines
 }
 VERIFY="" FLAKY=false TEST_OUT="" TEST_HANG=false
 failing_names() { grep -E '^not ok|FAILED|^E ' <<<"$1" | head -10 | sed 's/^/    /'; }
-# Names of failing tests (node --test TAP "not ok N - name" at any depth, pytest "FAILED path::name"), sorted, unique.
 failing_set() { grep -E '^[[:space:]]*not ok [0-9]+ - |^FAILED ' <<<"$1" | sed -E 's/^[[:space:]]*not ok [0-9]+ - //; s/^FAILED ([^ ]+).*/\1/; s/ # .*$//' | sort -u; }
-# Ratchet for the agent's own tasks: each task is judged against the tests that were already failing when it was first
-# handed out (.agent/baselines/<id>.txt, recorded by the driver before that iteration). A subtask split off to fix some
-# of a sibling's red tests can then be accepted while the other siblings' reds remain, never with new ones; the human's
-# task at the top still needs a fully green suite. .agent/test-baseline.txt is the loop-start fallback.
 BASELINE=.agent/test-baseline.txt
 mkdir -p .agent/baselines
-# Test results by code: the failing tests of every tree the driver tested, under a key of the committed tree without
-# the notes (top-level *.md, tasks/, codemap/), shared by a team. A task's first hand-out is main as the last merge
-# left it, which that merge's test run already judged: the baseline is read, not run again (frontpage 2026-10-02..08:
-# 159 baseline runs of the full suite, not one found a bug).
 TESTED_DIR=${TEAM_DIR:+$TEAM_DIR/.agent/team/tested}; TESTED_DIR=${TESTED_DIR:-.agent/tested}
-code_key() {  # code_key : prints the key of the committed code; fails when the checkout has uncommitted changes
+code_key() {
   [ -z "$(git status --porcelain)" ] || return 1
   git ls-tree -r HEAD | grep -vE $'\t''([^/]+\.md|tasks/.*|codemap/.*)$' | sha256sum | cut -c1-16
 }
-tested_record() {  # tested_record <key> <rc> : this run's failing tests (none when green) for that code
+tested_record() {
   [ -n "$1" ] || return 0
   mkdir -p "$TESTED_DIR"
   if [ "$2" -eq 0 ]; then : > "$TESTED_DIR/.$1.$$"; else failing_set "$TEST_OUT" > "$TESTED_DIR/.$1.$$"; fi
-  [ "$2" -ne 0 ] && [ ! -s "$TESTED_DIR/.$1.$$" ] && { rm -f "$TESTED_DIR/.$1.$$"; return 0; }   # failed, nothing named: not a result
+  [ "$2" -ne 0 ] && [ ! -s "$TESTED_DIR/.$1.$$" ] && { rm -f "$TESTED_DIR/.$1.$$"; return 0; }
   mv "$TESTED_DIR/.$1.$$" "$TESTED_DIR/$1"
   ls -t "$TESTED_DIR" | tail -n +301 | sed "s|^|$TESTED_DIR/|" | xargs -r rm -f
 }
-task_baseline() {  # task_baseline <task file> : record the failing tests at the task's first hand-out
+task_baseline() {
   local b=.agent/baselines/$(task_id "$1").txt k
   [ -f "$b" ] && return
-  git rev-parse HEAD > "${b%.txt}.head"   # where the task started (user-tests, single mode)
-  [ -n "${TEAM_DIR:-}" ] && bgv_on && return   # background verify: known failures are main's, read by the worker at verify time (agent-team-lib)
+  git rev-parse HEAD > "${b%.txt}.head"
+  [ -n "${TEAM_DIR:-}" ] && bgv_on && return
   if k=$(code_key) && [ -f "$TESTED_DIR/$k" ]; then
     cp "$TESTED_DIR/$k" "$b"; log "baseline for $(task_id "$1"): $(grep -c . "$b") failing test(s), recorded for this code (not run again)"; return
   fi
@@ -647,7 +519,7 @@ task_baseline() {  # task_baseline <task file> : record the failing tests at the
   log "baseline for $(task_id "$1"): $(grep -c . "$b") failing test(s) at its first hand-out"
   if [ -n "$(git status --porcelain DECISIONS.md)" ]; then git add DECISIONS.md && git commit -q -m "[driver] flaky test logged (baseline run)"; fi
 }
-run_tests() {  # the suite, rerun once if it fails (a pass then = a flaky test); the result is recorded for the code
+run_tests() {
   local k rc
   k=$(code_key) || k=""
   run_suite; rc=$?
@@ -661,9 +533,8 @@ run_suite() {
   TEST_OUT="" TEST_HANG=false
   out1=$(timeout 900 bash -c "$TEST_CMD" 2>&1 8>&- 9>&-); rc=$?
   [ $rc -eq 0 ] && return 0
-  # pytest exits 5 when it collects no tests: a project with no tests yet is not a failing one
   [ $rc -eq 5 ] && [[ $TEST_CMD == *pytest* ]] && return 0
-  if [ $rc -eq 124 ]; then   # a hang, not a flake: a rerun would only burn another 900 s
+  if [ $rc -eq 124 ]; then
     TEST_OUT=$out1 TEST_HANG=true
     mkdir -p .agent/reports; printf '%s\n' "$out1" > .agent/reports/last-test-output.txt
     TEST_REPORT="    The test suite did not finish within 900 s: a test hangs. Run \`$TEST_CMD\` with a \`timeout\` (pytest: -x -v) to find it."$'\n'"$(tail -4 <<<"$out1" | sed 's/^/    /')"$'\n'"    (output up to the timeout: .agent/reports/last-test-output.txt)"
@@ -683,19 +554,11 @@ run_suite() {
   return 1
 }
 
-# A task counts as done only if every acceptance box is ticked AND the test suite passes when the driver runs it.
-# Otherwise the driver reopens it and explains why in DECISIONS.md, where the next agent will read it.
-# --- stall watchdog ---
-# A session whose output file has not grown for STALL_KILL seconds is stuck: a command that hangs (the bash-timeout
-# extension gives commands a default limit, but the agent can set a longer one), an extension that waits forever, a
-# model server that stopped answering. Stop it then instead of waiting out ITER_TIMEOUT, together with every process
-# it started (Pi runs commands detached, in their own process groups, so killing the session's group would leave a
-# hung test running). A tool call that set its own longer timeout gets that long, plus a minute.
-descendants() {  # descendants <pid> : every descendant pid, deepest first
+descendants() {
   local c
   for c in $(ps -o pid= --ppid "$1" 2>/dev/null); do descendants "$c"; echo "$c"; done
 }
-open_call_timeout() {  # open_call_timeout <session jsonl> : the timeout (s) the last unfinished tool call asked for, or 0
+open_call_timeout() {
   python3 - "$1" <<'PY' 2>/dev/null || echo 0
 import json, sys
 started, ended = {}, set()
@@ -712,11 +575,11 @@ waiting = [t for k, t in started.items() if k not in ended]
 print(int(waiting[-1]) if waiting and isinstance(waiting[-1], (int, float)) else 0)
 PY
 }
-stall_watch() {  # stall_watch <session pid> <session jsonl> : runs in the background during a session
+stall_watch() {
   local last=-1 idle=0 size limit pids p
   while kill -0 "$1" 2>/dev/null; do
     sleep 30
-    [ -n "${TEAM_DIR:-}" ] && team_beat   # team mode: the session is alive, so are this agent's claims
+    [ -n "${TEAM_DIR:-}" ] && team_beat
     size=$(stat -c %s "$2" 2>/dev/null || echo 0)
     if [ "$size" != "$last" ]; then last=$size; idle=0; continue; fi
     idle=$((idle + 30))
@@ -731,7 +594,7 @@ stall_watch() {  # stall_watch <session pid> <session jsonl> : runs in the backg
     return 0
   done
 }
-stall_note() {  # stall_note <task file> <session jsonl> <idle seconds> : tell the next session what hung
+stall_note() {
   python3 - "$@" <<'PY'
 import json, re, sys
 task, sess, idle = sys.argv[1], sys.argv[2], int(sys.argv[3])
@@ -760,7 +623,7 @@ if not re.search(r"(?m)^## Hand-over", t):
 open(task, "w").write(t.rstrip("\n") + note)
 PY
 }
-reopen() {  # reopen <task file> <reasons>
+reopen() {
   local f=$1 id; id=$(basename "$f" .md | cut -d- -f1)
   sed -i '1s/.*/Status: in-progress/' "$f"
   printf '\n## %s %s DRIVER: done claim rejected, task reopened\n%s' "$(date +%F)" "$id" "$2" >> DECISIONS.md
@@ -768,13 +631,12 @@ reopen() {  # reopen <task file> <reasons>
   log "REJECTED done claim for $f - reopened"
 }
 unticked() { sed '/^## Hand-over/,$d' "$1" | grep -E '^[[:space:]]*- \[ \]' || true; }
-# --- hand-over notes in the task file (HANDOVER_MODE=task) ---
 handover_of() { sed -n '/^## Hand-over/,$p' "$1" 2>/dev/null; }
-parent_of() {  # parent_of <task file> : the parent task file of a subtask (025a -> tasks/025-*.md), if any
+parent_of() {
   local id p; id=$(task_id "$1"); [[ $id =~ ^([0-9]+[a-z]*)[a-z]$ ]] || return 0
   p=$(compgen -G "tasks/${BASH_REMATCH[1]}-*.md" | head -1); [ -n "$p" ] && echo "$p"; return 0
 }
-progress_overview() {  # progress_overview <task> : regenerate PROGRESS.md; the generated text is kept for the guard
+progress_overview() {
   local f s h par
   { echo "# PROGRESS (generated by the driver before every session)"; echo
     echo "Hand-over notes live in each task's \`## Hand-over\` section at the end of its task file: write yours in your"
@@ -788,8 +650,6 @@ progress_overview() {  # progress_overview <task> : regenerate PROGRESS.md; the 
     done
     echo; echo "## Next open tasks"
     for f in tasks/[0-9]*.md; do [ -f "$f" ] && [ "$(status_of "$f")" = open ] && [ -z "$(handover_of "$f")" ] && echo "- \`$f\`"; done | head -3
-    # With PITFALLS.md the agent does not read DECISIONS.md whole at spawn (22.6k tokens on frontpage, 2026-10-04):
-    # its own task's entries (and a subtask's parent's) come here, the rest it searches.
     if [ -f PITFALLS.md ] && [ -n "${1:-}" ]; then
       par=$(parent_of "$1"); echo
       decisions-archive --show "$(task_id "$1")" ${par:+"$(task_id "$par")"}
@@ -797,7 +657,7 @@ progress_overview() {  # progress_overview <task> : regenerate PROGRESS.md; the 
   } > PROGRESS.md
   cp PROGRESS.md .agent/progress-generated.md
 }
-handover_guard() {  # handover_guard <task> <hand-over changed this session: true|false> : agent-written PROGRESS.md text goes into the task's hand-over
+handover_guard() {
   HANDOVER_GUARD=false
   cmp -s PROGRESS.md .agent/progress-generated.md && return 0
   HANDOVER_GUARD=true
@@ -815,9 +675,7 @@ PY
   git add PROGRESS.md "$1" && git commit -q -m "[driver] moved PROGRESS.md notes into $(task_id "$1")'s hand-over"
   log "hand-over guard: the agent wrote PROGRESS.md - moved into $1"
 }
-# The tests' verdict on a task, in TEST_REASONS (empty = pass). The agent's own tasks are judged against the tests that
-# failed at their first hand-out (known failures are allowed, new ones are not); the human's need a green suite.
-test_gate() {  # test_gate <task file>
+test_gate() {
   local f=$1 cur new base
   TEST_REASONS=""
   if run_tests; then : > "$BASELINE"; return 0; fi
@@ -833,10 +691,7 @@ test_gate() {  # test_gate <task file>
     TEST_REASONS="- Test suite failed twice when the driver ran \`$TEST_CMD\`:"$'\n'"$TEST_REPORT"$'\n'
   fi
 }
-# Tests that use the product the way the human does, only (USER_TESTS, a regex every new test file must match; the
-# reasons and the rule: user-tests). Since: team, the merge base with main (the branch's work not in main yet);
-# single, the commit at the task's first hand-out.
-user_tests_check() {  # user_tests_check <task file> : prints the reopen reason, if any
+user_tests_check() {
   [ -n "${USER_TESTS:-}" ] || return 0
   local base v
   if [ -n "${TEAM_DIR:-}" ]; then base=$(git merge-base main HEAD); else base=$(cat ".agent/baselines/$(task_id "$1").head" 2>/dev/null); fi
@@ -860,41 +715,28 @@ verify_done() {
   fi
   [ "$f" = tasks/999-goal-check.md ] && [ ! -f GOAL-CHECK.md ] && reasons+="- GOAL-CHECK.md does not exist."$'\n'
   ut=$(user_tests_check "$f"); [ -n "$ut" ] && reasons+="$ut"$'\n'
-  # One test run per task: a team runs it when the task goes into main, after main is merged in (team_merge)
   if [ -z "${TEAM_DIR:-}" ]; then test_gate "$f"; reasons+=$TEST_REASONS; fi
   [ -z "$reasons" ] && { VERIFY=accepted; log "verified done: $f"; return 0; }
   VERIFY=rejected
   reopen "$f" "$reasons"
 }
 
-# Start-up: save anything an interrupted session left behind, and audit tasks already marked done:
-# checkboxes per task, the test suite ONCE (a suite failure can't be pinned on one task, so it is logged, not reopened).
 commit_leftovers "uncommitted work found at loop start"
-# One agent session: iteration $i on $task with $PROMPT, in the viewer's tmux window or headless. Sets rc (124 = timeout).
 run_session() {
-  # its own pids: a caller's `wpid` is that caller's watcher (ancient-works 2026-10-10: this function set it to the
-  # stall watcher's, so prep and carve sessions never stopped their watchers; test_session_watchers.sh)
   local spid wpid
-  [ -n "${TEAM_DIR:-}" ] && { team_state work; echo "$([ -n "${PREP:-}${CARVE:-}" ] && printf 'prep ')$task" > "$TEAM/loops/$AGENT_ID.task"; }   # claim_parked
+  [ -n "${TEAM_DIR:-}" ] && { team_state work; echo "$([ -n "${PREP:-}${CARVE:-}" ] && printf 'prep ')$task" > "$TEAM/loops/$AGENT_ID.task"; }
   if [ "$VIEWER" = tui ]; then
-    # Pi's own TUI in tmux window $AGENT_TMUX is the live view (context usage in its footer, loop-status.ts adds
-    # iteration, task, tok/s and elapsed time, and exits Pi when the agent is done). Typing there steers the agent.
     sess=${AGENT_TMUX%%:*}; win=${AGENT_TMUX#*:}; sdir=".agent/sessions/iter-$n4.d"
-    # the done-signal is per project: two loops on the same iteration number must not wake each other (a shared
-    # "agent-done-N" ended both agents' sessions whenever either finished)
     chan="agent-done-$(printf '%s' "$P" | cksum | cut -d' ' -f1)-$i"
     printf '%s' "$PROMPT" > .agent/prompt.txt; rm -f .agent/rc
-    # Targets are explicit: "=name" is an exact session match and "name:" a session. Run from inside tmux, a bare
-    # "-t name" is first read as a window of the CURRENT session, prefix-matched ("tt" hit a window "tt-loop"), and the
-    # agent window was never created while the loop waited ITER_TIMEOUT for a session that had not started.
     tmux has-session -t "=$sess" 2>/dev/null || tmux new-session -d -s "$sess" -n "$win"
     tmux list-windows -t "=$sess:" -F '#{window_name}' | grep -qx "$win" || tmux new-window -d -t "=$sess:" -n "$win"
-    tmux set-option -w -t "=$sess:$win" remain-on-exit on   # keep the last screen up between iterations
+    tmux set-option -w -t "=$sess:$win" remain-on-exit on
     if ! tmux respawn-window -k -t "=$sess:$win" "cd '$P' && export PATH='$PATH' PI_SKIP_VERSION_CHECK=1 PI_LOOP=1 PI_LOOP_ITER=$i PI_LOOP_TASK='$task' WRAPUP_HANDOVER='$HANDOVER_MODE' WRAPUP_PREP_FILE='${PREP_FILE:-}' WRAPUP_CARVE='${CARVE:-}' PI_LOOP_PREP='${PREP:-}${CARVE:-}' PI_LOOP_MARKERS='$P/.agent/sessions/iter-$n4.stderr'; timeout --foreground $ITER_TIMEOUT pi --thinking $THINKING --offline --session-dir '$sdir' \"\$(cat .agent/prompt.txt)\"; echo \$? > .agent/rc; tmux wait-for -S $chan"; then
       log "ERROR: could not start the agent in tmux window $AGENT_TMUX - stopping (nothing ran this iteration)"; exit 1
     fi
     tmux display -p -t "=$sess:$win" '#{pane_pid}' > .agent/pi.pid
-    timeout $((ITER_TIMEOUT + 120)) tmux wait-for "$chan"   # bounded: a killed window cannot hang the loop
+    timeout $((ITER_TIMEOUT + 120)) tmux wait-for "$chan"
     rc=$(cat .agent/rc 2>/dev/null || echo 1)
     f=$(ls -t "$sdir"/*.jsonl 2>/dev/null | head -1)
     if [ -n "$f" ]; then ln -sf "$(realpath "$f")" ".agent/sessions/iter-$n4.jsonl"; else : > ".agent/sessions/iter-$n4.jsonl"; fi
@@ -919,11 +761,9 @@ run_session() {
     kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null
   fi
   rm -f .agent/pi.pid
-  [ -n "${TEAM_DIR:-}" ] && rm -f "$TEAM/loops/$AGENT_ID.task"   # no session: nothing of this agent is parked
+  [ -n "${TEAM_DIR:-}" ] && rm -f "$TEAM/loops/$AGENT_ID.task"
 }
-# A prep session (team mode, agent-team-lib "Prep"): notes for a task that starts soon. Its own prompt, no task step:
-# no test baseline, hand-over, verification, merge or session counts; only tasks/prep/<id>.md is kept and published.
-prep_iteration() {  # prep_iteration <task file>
+prep_iteration() {
   local h0 t0 s0 t1 s1 wpid bytes basis
   task=$1; n4=$(printf %04d "$i"); PREP_FILE=$(prep_file "$task")
   harness_stamp
@@ -951,9 +791,7 @@ prep_iteration() {  # prep_iteration <task file>
      harness: $harness}' >> "$LEDGER"
   PREP_FILE=""
 }
-# A carve session (team mode, agent-team-lib "Carve"): an idle agent carves new tasks out of one another agent is
-# building. Its own prompt, no task step; only the parts and the carve list are kept, and the driver publishes them.
-carve_iteration() {  # carve_iteration : on $CARVE_KEY, which $CARVE_HOLDER builds ($CARVE_FILE, in its checkout)
+carve_iteration() {
   local h0 t0 s0 t1 s1 wpid
   task=$CARVE_FILE; n4=$(printf %04d "$i"); PREP_FILE=tasks/carve/$CARVE_KEY.md
   harness_stamp
@@ -979,8 +817,7 @@ carve_iteration() {  # carve_iteration : on $CARVE_KEY, which $CARVE_HOLDER buil
      harness_id: $harness_id, harness: $harness}' >> "$LEDGER"
   PREP_FILE="" CARVE=""
 }
-[ -n "${TEAM_DIR:-}" ] && { team_state start; rm -f "$TEAM/loops/$AGENT_ID.task"; team_handover_finish; team_takeover_settle; }   # a hand-over or takeover left half done while this loop was stopped
-# team mode: the registry was made at team setup; tasks that arrive later through merges are the agents', not the human's
+[ -n "${TEAM_DIR:-}" ] && { team_state start; rm -f "$TEAM/loops/$AGENT_ID.task"; team_handover_finish; team_takeover_settle; }
 if [ -z "${TEAM_DIR:-}" ] || [ ! -f .agent/tasks.json ]; then task-audit init | while IFS= read -r l; do log "$l"; done; fi
 task_scan
 for f in tasks/[0-9]*.md; do
@@ -989,12 +826,12 @@ for f in tasks/[0-9]*.md; do
   if [ -n "$u" ]; then reopen "$f" "- Acceptance criteria not ticked (verify each one, then tick it):"$'\n'"$(sed 's/^/    /' <<<"$u")"$'\n'; fi
 done
 k=$(code_key) || k=""
-if [ -n "$k" ] && [ -f "$TESTED_DIR/$k" ]; then   # this code was tested already (a restarted team loads main as the last merge left it)
+if [ -n "$k" ] && [ -f "$TESTED_DIR/$k" ]; then
   TEST_OUT=$(sed 's/^/FAILED /' "$TESTED_DIR/$k"); TEST_REPORT=$(sed 's/^/    /' "$TESTED_DIR/$k")
   start_ok=$([ -s "$TESTED_DIR/$k" ] && echo false || echo true)
   log "start-up audit: the test results recorded for this code are used, the suite is not run again"
-elif [ -n "${TEAM_DIR:-}" ] && bgv_on; then   # background verify: the tip may be work still queued for its run; the
-  start_ok=skip; log "start-up audit: suite not run (background verify tests every done claim before main)"   # worker tests it
+elif [ -n "${TEAM_DIR:-}" ] && bgv_on; then
+  start_ok=skip; log "start-up audit: suite not run (background verify tests every done claim before main)"
 elif run_tests; then start_ok=true; else start_ok=false; fi
 if [ "$start_ok" = skip ]; then :
 elif [ "$start_ok" = false ]; then
@@ -1009,11 +846,9 @@ elif [ "$start_ok" = false ]; then
 else : > "$BASELINE"; rm -f .agent/reports/start-failing-last.txt; log "start-up audit: test suite green"; fi
 archive_sync "start-up"
 codemap_sync "start-up"
-[ -n "${TEAM_DIR:-}" ] && bgv_kick   # a queue left by a stopped loop is tested now
+[ -n "${TEAM_DIR:-}" ] && bgv_kick
 
 no_progress=0
-# MAX_ITERS limits the sessions of THIS run (iteration numbers continue from the project's history): a cap on the
-# project's total ended hollowdeep's loop at session 200.
 start=$(( $(ls .agent/sessions/iter-*.jsonl 2>/dev/null | wc -l) + 1 ))
 stop_reason="reached MAX_ITERS ($MAX_ITERS sessions this run)"
 for i in $(seq "$start" "$(( start + MAX_ITERS - 1 ))"); do
@@ -1023,50 +858,41 @@ for i in $(seq "$start" "$(( start + MAX_ITERS - 1 ))"); do
   wait_for_server
   [ -n "${TEAM_DIR:-}" ] && { team_beat; team_retry_merge; bgv_collect; team_sync || true; }
   lead_mode || goal_changed
-  # Pick: a task whose request was just answered, else the next workable one (tasks waiting on a request are skipped).
-  # With nothing workable: a message from the human (or an answer no task took) goes to a waiting task; open requests
-  # mean wait; otherwise the goal check, then stop. A team agent with nothing to take prepares a task that starts soon.
   PREP="" CARVE="" FORCED_NOTE="" prev_task=${task:-}
   while :; do
-    # a task the background gate rejected comes back once the task before it is finished (agent-team-lib, Background verify)
     [ -n "${TEAM_DIR:-}" ] && bgv_fix_pick "$prev_task" && claim_task "$task" && { LEAD_WAITING=""; break; }
-    if [ -f .agent/job ]; then   # the lead's job (Lab v2 above)
+    if [ -f .agent/job ]; then
       job_pick
-      [ "$(job_task)" = "${job_of:-}" ] || { job_of=$(job_task); job_still=0; }   # a new job starts its count afresh
+      [ "$(job_task)" = "${job_of:-}" ] || { job_of=$(job_task); job_still=0; }
       if [ -n "$task" ] && { [ -z "${TEAM_DIR:-}" ] || claim_task "$task"; }; then LEAD_WAITING=""; break; fi
       [ -n "$task" ] && JOB_END="agent $(claim_owner "$(claim_key "$task")") holds $(claim_key "$task")"
       job_end "$JOB_END"; task=""; continue
     fi
     if lead_fresh > /dev/null; then lead_wait; continue; fi
     LEAD_WAITING=""
-    [ -n "${TEAM_DIR:-}" ] && team_takeover_sync   # claims asked for by a faster agent go to it; work of claims given to this one arrives
+    [ -n "${TEAM_DIR:-}" ] && team_takeover_sync
     WAITING=$(waiting_tasks)
     task=$(answered_first)
     [ -z "$task" ] && task=$(next_task)
-    if [ -n "$task" ] && [ -n "${TEAM_DIR:-}" ] && ! claim_task "$task"; then continue; fi   # another agent was faster
+    if [ -n "$task" ] && [ -n "${TEAM_DIR:-}" ] && ! claim_task "$task"; then continue; fi
     [ -n "$task" ] && break
     if [ -n "$WAITING" ] && { inbox_pending || [ -n "$(asks_with answered)" ]; }; then task=$(head -1 <<<"$WAITING"); break; fi
-    # Open requests: wait for the human - but in a team, while another agent still works, wait the team way, which
-    # takes freed work within a minute (frontpage 2026-10-03: a stale non-blocking request held agent a here while
-    # the task it needed was being handed to it).
     if [ -n "$(asks_with open)" ]; then
-      ask_deadline && continue   # the human did not answer in time: the answered task goes next
-      # a team agent prepares upcoming work before it waits for the human (2026-10-05: agent a sat in this wait on a
-      # request about 230 while b only prepared, held no task, and a had prep work it could do)
+      ask_deadline && continue
       if [ -n "${TEAM_DIR:-}" ]; then
-        team_takeover_ask && { team_wait; continue; }   # a slower agent's task that others wait on: real work first
-        read -r CARVE_KEY CARVE_HOLDER CARVE_FILE <<<"$(team_carve_target)"   # then new work carved out of a task being built
+        team_takeover_ask && { team_wait; continue; }
+        read -r CARVE_KEY CARVE_HOLDER CARVE_FILE <<<"$(team_carve_target)"
         [ -n "$CARVE_KEY" ] && carve_lock "$CARVE_KEY" && { CARVE=1; break; }
         task=$(team_prep_target); [ -n "$task" ] && prep_lock "$task" && { PREP=1; break; }
         if [ -n "$(others_tasks)" ]; then team_wait; continue; fi
       fi
       wait_for_human; continue
     fi
-    if [ -n "${TEAM_DIR:-}" ]; then   # wait for the other agents, or (lead agent, nobody holding work) check the goal
+    if [ -n "${TEAM_DIR:-}" ]; then
       decision=$(team_idle_decision)
       case $decision in
-        wait) team_takeover_ask && { team_wait; continue; }   # a slower agent's task that others wait on: real work before prep
-              read -r CARVE_KEY CARVE_HOLDER CARVE_FILE <<<"$(team_carve_target)"   # then new work carved out of a task being built
+        wait) team_takeover_ask && { team_wait; continue; }
+              read -r CARVE_KEY CARVE_HOLDER CARVE_FILE <<<"$(team_carve_target)"
               [ -n "$CARVE_KEY" ] && carve_lock "$CARVE_KEY" && { CARVE=1; break; }
               task=$(team_prep_target); [ -n "$task" ] && prep_lock "$task" && { PREP=1; break; }
               team_wait; continue ;;
@@ -1074,8 +900,8 @@ for i in $(seq "$start" "$(( start + MAX_ITERS - 1 ))"); do
         force*) task=${decision#force }
                 log "team: DEADLOCK - open tasks wait on dependencies nobody can finish ($(team_idle_reason)); taking $task anyway"
                 tev deps_deadlock "$task" "$(team_idle_reason)"
-                claim_task "$task" || { team_wait; continue; }; break ;;   # refused: wait a cycle, never spin
-        stall*) task=${decision#stall }   # the whole team stalled (agent-team-lib, Stall): this agent's most important task anyway
+                claim_task "$task" || { team_wait; continue; }; break ;;
+        stall*) task=${decision#stall }
                 FORCED_NOTE=$(team_forced "$task")
                 log "team: STALL - starting $task anyway ($(team_why_not "$task" | sed 's/^$/nothing in the way here/'))"
                 claim_task "$task" || { FORCED_NOTE=""; team_wait; continue; }; break ;;
@@ -1088,20 +914,18 @@ for i in $(seq "$start" "$(( start + MAX_ITERS - 1 ))"); do
     task=$(goal_check_next); break
   done
   [ -n "${TEAM_DIR:-}" ] && team_wait_done "${task:-${CARVE_FILE:-}}"
-  [ -n "$task" ] && [ -z "$PREP" ] && [ -z "$CARVE" ] && rm -f .agent/asks-idle-since   # real work: the request deadline clock stops
+  [ -n "$task" ] && [ -z "$PREP" ] && [ -z "$CARVE" ] && rm -f .agent/asks-idle-since
   if [ -z "$task" ] && [ -z "$CARVE" ]; then log "queue empty - stopping"; stop_reason=""; break; fi
   if [ -n "$PREP" ]; then prep_iteration "$task"; continue; fi
   if [ -n "$CARVE" ]; then carve_iteration; continue; fi
-  REVIVED=$(revive_task "$task")   # blocked with no request open, or an unknown status: in-progress, and the prompt says why
-  [ -n "${TEAM_DIR:-}" ] && team_prep_handoff "$task"   # another agent still preparing it: its notes first (bounded)
+  REVIVED=$(revive_task "$task")
+  [ -n "${TEAM_DIR:-}" ] && team_prep_handoff "$task"
   before=$(agent_commits); head0=$(git rev-parse HEAD); split=""
   ticked0=$(grep -cE '^[[:space:]]*- \[x\]' "$task" 2>/dev/null || true)
   harness_stamp
   log "iteration $i: $task (harness $HARNESS_ID)"
   [ -f .agent/job ] && journal session "$task" "iteration $i"
   codemap_sync "before iteration $i"
-  # PITFALLS.md's contents block is what the agent reads first: a merge of main (team mode) can bring entries the
-  # block does not count yet (frontpage 2026-10-04: "Unsorted 78" after another agent had sorted 21 of them).
   pitfalls_sync "before iteration $i"
   task_baseline "$task"
   if [ "$HANDOVER_MODE" = task ]; then
@@ -1118,8 +942,7 @@ for i in $(seq "$start" "$(( start + MAX_ITERS - 1 ))"); do
   if has_subtasks "$tid"; then
     PROMPT="$PROMPT All subtasks of this task are finished: check its own acceptance boxes, tick the ones you verify, and set it done, or add subtasks for what is still missing."
   else
-    # A task that keeps going session after session is too big for one step at a time: say so (AGENTS.md, Tasks).
-    runs=$(task_runs "$task"); case $tid in 000|999) runs=0 ;; esac   # the plan and the goal check are not split
+    runs=$(task_runs "$task"); case $tid in 000|999) runs=0 ;; esac
     [ "$runs" -ge 5 ] && PROMPT="$PROMPT This task has taken $runs sessions so far: if what remains is more than a few sessions of work, split it into subtasks first (AGENTS.md, Tasks)."
   fi
   if [ -n "${TEAM_DIR:-}" ]; then
@@ -1131,36 +954,30 @@ for i in $(seq "$start" "$(( start + MAX_ITERS - 1 ))"); do
     cn=$(team_cycle_note "$task"); PROMPT="$PROMPT$cn$FORCED_NOTE"
     vn=$(team_carved_note "$task"); PROMPT="$PROMPT$vn"
     [ -n "$cn" ] && log "iteration $i: $task is part of a cycle of tasks that wait on each other - told to build them together"
-    # parts its Depends on line names but nobody wrote (agent-team-lib, missing_deps): written first, published like a split
     split=$(team_missing_note "$task")
     if [ -n "$split" ]; then
       mt=$(missing_deps "$task" | tr '\n' ' ' | sed 's/ $//')
       PROMPT="$PROMPT$split"; log "$task: its Depends on line names task(s) with no task file ($mt) - this session is told to write them first"; tev parts_missing "$task" "$mt"
     else
       split=$(team_split_note "$task")
-      if [ -n "$split" ]; then   # why: too big for another agent, or the team idles behind it (agent-team-lib, team_split_note)
+      if [ -n "$split" ]; then
         swhy=${split#" SPLIT THIS TASK FIRST: "}; swhy=${swhy%%. Split what*}
         PROMPT="$PROMPT$split"; log "$task: this session is told to split it ($swhy)"; tev split_asked "$task" "$swhy"
       fi
     fi
   fi
   PROMPT="$PROMPT$REVIVED"
-  # Task files an earlier session left in a form the driver cannot read (task-audit format), checked again now
   fmt=""; [ -f .agent/format-files ] && fmt=$(task-audit format ${TEAM_DIR:+--team} $(cat .agent/format-files) | tr '\n' ' ')
   [ -n "$fmt" ] && PROMPT="$PROMPT FIRST, fix these task files: the driver cannot read them as written. $fmt"
-  # A memory file that outgrew its budget gets cleaned up first, by the agent that reads it (it knows what is current).
   pb=$(stat -c %s PROGRESS.md 2>/dev/null || echo 0)
   [ "$pb" -gt 30720 ] && PROMPT="$PROMPT FIRST, before anything else: PROGRESS.md is $((pb / 1024)) KB, far over its ~150-line budget. Rewrite it to the current state only (drop finished and superseded notes; git history keeps them) and commit that on its own." \
     && log "PROGRESS.md is $((pb / 1024)) KB - this iteration is told to rewrite it first"
-  # Pi's read tool returns at most 50 KB per call and DECISIONS.md keeps the current task's newest entries at the end:
-  # iterations 143, 144 and 146 read only the first 50 KB of a 60+ KB file and never saw them.
   db=$(stat -c %s DECISIONS.md 2>/dev/null || echo 0)
-  if [ -f PITFALLS.md ]; then   # DECISIONS.md and PLAN.md are searched, not read whole (AGENTS.md), except:
+  if [ -f PITFALLS.md ]; then
     case $tid in 000|999) PROMPT="$PROMPT As the planning task or goal check, read PLAN.md whole." ;; esac
   else
     [ "$db" -gt 46080 ] && PROMPT="$PROMPT DECISIONS.md is $((db / 1024)) KB, more than one read returns: read it to the end (continue with the offset the read tool gives you). Your task's newest entries are at the bottom."
   fi
-  # Answers to requests reach exactly one session: this one is pointed at them, then they are closed.
   answered=$(for a in $(asks_with answered); do t=$(ask_field "$a" task); { [ "$t" = "$task" ] || [ ! -f "$t" ]; } && echo "$a"; done)
   others=$(grep -vxF -- "$task" <<<"$WAITING" | grep .)
   [ -n "$others" ] && PROMPT="$PROMPT These tasks wait for the human's answer to a request; do not work on them now: $(echo $others)."
@@ -1169,8 +986,6 @@ for i in $(seq "$start" "$(( start + MAX_ITERS - 1 ))"); do
     for a in $answered; do sed -i 's/^status: answered$/status: closed/' "$a"; done
     log "iteration $i is pointed at answered request(s): $(echo $answered)"
   fi
-  # Messages the human typed in agent-watch that no session took (sent between sessions, or with Esc, which stops the
-  # running session) open this one's prompt; during a session the human-messages extension delivers them.
   msgs=""; nmsg=0
   for m in .agent/inbox/[0-9]*.md; do
     [ -f "$m" ] || continue
@@ -1187,7 +1002,6 @@ The human sent you $nmsg message(s) while no session could take them. Read them 
   fi
   t0=$(date -Iseconds); s0=$(date +%s); md0=$(sha256sum < AGENTS.md 2>/dev/null); VERIFY="" FLAKY=false
   arc0=$({ sha256sum < DECISIONS-archive.md; } 2>/dev/null)
-  # Memory files every agent reads at start: sizes go in the ledger; past Pi's 50 KB single-read limit is a warning.
   mem_bytes=$(for f in AGENTS.md PROGRESS.md DECISIONS.md CODEMAP.md $([ -f PITFALLS.md ] && echo PITFALLS.md); do
                 n=$(stat -c %s "$f" 2>/dev/null || echo 0); echo "$f $n"
                 { [ ! -f PITFALLS.md ] || [ "$f" = AGENTS.md ] || [ "$f" = PROGRESS.md ] || [ "$f" = CODEMAP.md ]; } && \
@@ -1195,8 +1009,8 @@ The human sent you $nmsg message(s) while no session could take them. Read them 
               done | jq -R -s -c 'split("\n") | map(select(length > 0) | split(" ") | {(.[0]): (.[1] | tonumber)}) | add')
   n4=$(printf %04d "$i")
   rm -f .agent/stalled .agent/handover-now
-  [ -n "$split" ] && { mkdir -p "$TEAM/splitting"; echo "$AGENT_ID" > "$TEAM/splitting/$(claim_key "$task")"; }   # no carve meanwhile (agent-team-lib, Carve)
-  twpid=""; [ -n "${TEAM_DIR:-}" ] && { team_session_watch "$task" 9>&- & twpid=$!; }   # takeover requests, answered during the session
+  [ -n "$split" ] && { mkdir -p "$TEAM/splitting"; echo "$AGENT_ID" > "$TEAM/splitting/$(claim_key "$task")"; }
+  twpid=""; [ -n "${TEAM_DIR:-}" ] && { team_session_watch "$task" 9>&- & twpid=$!; }
   run_session
   [ -n "$twpid" ] && { kill "$twpid" 2>/dev/null; wait "$twpid" 2>/dev/null; }
   rm -f .agent/handover-now
@@ -1207,37 +1021,28 @@ The human sent you $nmsg message(s) while no session could take them. Read them 
     handover_guard "$task" "$ho_changed"
   fi
   [ "$rc" -eq 124 ] && log "iteration $i hit the ${ITER_TIMEOUT}s timeout"
-  # The agent should have committed. Save anything it left behind, marked so it does not count as progress.
-  # Code the agent left uncommitted (the wrapup hand-over leaves code for the harness to save) is progress too;
-  # only memory-file edits alone are not. A loop that changes nothing still trips NO_PROGRESS_LIMIT.
   leftovers=false; code_leftovers=0
   if [ -n "$(git status --porcelain)" ]; then
     leftovers=true; code_leftovers=$(git status --porcelain | grep -cvE ' (PROGRESS|DECISIONS|CODEMAP)\.md$| codemap/')
   fi
   commit_leftovers "uncommitted work after iteration $i"
-  [ -n "${TEAM_DIR:-}" ] && { team_takeover_settle; team_carve_apply; }   # claims given away during the session leave this branch, carves of its task are marked, before anything is verified
+  [ -n "${TEAM_DIR:-}" ] && { team_takeover_settle; team_carve_apply; }
   if [ "$(agent_commits)" -gt "$before" ]; then no_progress=0
   elif [ "$code_leftovers" -gt 0 ]; then no_progress=0; log "no agent commit, but the driver saved $code_leftovers changed code file(s) - counts as progress"
   elif ! server_ok; then log "model server down during iteration $i - not counted toward the no-progress limit"
   else no_progress=$((no_progress + 1)); log "no agent commit ($no_progress/$NO_PROGRESS_LIMIT)"; fi
-  # In a job, a session whose commits touch only the task file and the notes did nothing the lead can use
-  # (ancient-works 2026-10-11: a "re-verified" 206 in 8+ sessions, each committing only its task file and DECISIONS.md,
-  # while 206 waited on its dependencies; every session had a commit, so the job never ended).
   if [ -f .agent/job ]; then
-    # first parent, no merges: this agent's own commits and the driver's save of its leftovers, not main's work
     if git log --first-parent --no-merges --format= --name-only "$head0..HEAD" \
         | grep -vE '^(tasks/|(PROGRESS|DECISIONS|CODEMAP|PITFALLS)\.md$|codemap/)' | grep -q .; then
       job_still=0
     else job_still=$(( ${job_still:-0} + 1 )); log "job: no change outside the task file and notes ($job_still/$JOB_NOTES_ONLY)"; fi
   fi
-  if [ -f .agent/stalled ]; then   # the watchdog stopped the session: say what hung, in the task the next session reads
+  if [ -f .agent/stalled ]; then
     stalled_s=$(cat .agent/stalled); rm -f .agent/stalled
     log "STALL: iteration $i stopped by the watchdog after ${stalled_s}s without output"
     stall_note "$task" ".agent/sessions/iter-$n4.jsonl" "$stalled_s"
     git add "$task" && git commit -q -m "[driver] stall note for $(task_id "$task"): the previous session hung"
   fi
-  # The planning task and the goal check end when their boxes are ticked: an agent that ticks them all but leaves the
-  # status open gets the task again and again (frontpage 2026-10-02: 19 goal-check rounds, all "DONE" in the notes).
   case $task in
     tasks/000-*|tasks/999-*)
       if [ -f "$task" ] && [ "$(status_of "$task")" != done ] && [ -z "$(unticked "$task")" ] && grep -qE '^[[:space:]]*- \[x\]' "$task"; then
@@ -1249,14 +1054,13 @@ The human sent you $nmsg message(s) while no session could take them. Read them 
   status_after=$(status_of "$task")
   [ "$status_after" = done ] && verify_done "$task"
   [ "$VERIFY" = accepted ] && withdraw_asks_of "$task"
-  if [ -n "${TEAM_DIR:-}" ]; then   # accepted work goes into main; a finished or dropped top-level task frees its claim
-    if [ "$VERIFY" = accepted ] && bgv_on; then bgv_enqueue "$task"   # tested and merged in the background (agent-team-lib)
+  if [ -n "${TEAM_DIR:-}" ]; then
+    if [ "$VERIFY" = accepted ] && bgv_on; then bgv_enqueue "$task"
     elif [ "$VERIFY" = accepted ] && team_merge "$task" && [ "$(task_id "$task")" = "$(claim_key "$task")" ]; then release_claim "$task"; fi
     [ "$status_after" = dropped ] && [ "$(task_id "$task")" = "$(claim_key "$task")" ] && release_claim "$task"
-    # a faster agent asked for this task: it goes to that agent before the next pick, with its work (not a hand-over)
     case $status_after in done|dropped) ;; *) [ -f "$task" ] && [ ! -f "$TEAM/takeover/$(claim_key "$task")/asker" ] && team_handover_check "$task" "${ticked0:-0}" ;; esac
   fi
-  if [ "$status_after" = blocked ]; then   # blocked while a request is open: it resumes when that is answered
+  if [ "$status_after" = blocked ]; then
     for a in $(asks_with open); do grep -qxF -- "$task" "${a%.md}.waiters" 2>/dev/null || echo "$task" >> "${a%.md}.waiters"; done
   fi
   if [ "$task" = tasks/999-goal-check.md ] && [ "$VERIFY" = accepted ] && [ -f .agent/goal-check ]; then
@@ -1264,31 +1068,24 @@ The human sent you $nmsg message(s) while no session could take them. Read them 
     sed -i "s/^added=.*/added=$(( $(ls tasks/[0-9]*.md | grep -vc '/999-') - gc_start ))/" .agent/goal-check
   fi
   task_scan
-  # The task files this session changed, in a form the driver can read? (task-audit format; the next prompt says what
-  # to fix, until it is fixed)
   fmt_files=$({ git diff --name-only "$head0" HEAD -- tasks/ 2>/dev/null; cat .agent/format-files 2>/dev/null; } | grep -E '^tasks/[0-9]{3}[a-z]*-[^/]+\.md$' | sort -u)
   fmt=$([ -n "$fmt_files" ] && task-audit format ${TEAM_DIR:+--team} $fmt_files)
   if [ -n "$fmt" ]; then
     grep -oE '^tasks/[^ ]+\.md' <<<"$fmt" | sort -u > .agent/format-files
     while IFS= read -r l; do log "task format: $l"; done <<<"$fmt"
   else rm -f .agent/format-files; fi
-  # AGENTS.md is harness config, not agent memory: flag (don't revert) an agent that edits its own instructions.
   md_changed=false
   if [ "$(sha256sum < AGENTS.md 2>/dev/null)" != "$md0" ]; then md_changed=true; log "WARNING: AGENTS.md changed during iteration $i (not reverted)"; fi
-  # Only the driver writes the archive; an agent editing it has misread the setup.
   arc_changed=false
   if [ "$({ sha256sum < DECISIONS-archive.md; } 2>/dev/null)" != "$arc0" ]; then arc_changed=true; log "WARNING: DECISIONS-archive.md edited during iteration $i"; fi
   archive_sync "after iteration $i"
-  # The wrapup extension marks its actions on the session's stderr.
   err=".agent/sessions/iter-$(printf %04d "$i").stderr"
   wrapup=null
   grep -q '^\[wrapup\] steer' "$err" 2>/dev/null && wrapup='"steered"'
   grep -q '^\[wrapup\] abort' "$err" 2>/dev/null && wrapup='"aborted"'
   cancelled=$(grep -c '^\[wrapup\] compaction cancelled' "$err" 2>/dev/null); cancelled=${cancelled:-0}
-  # A session whose last model request failed (e.g. HTTP 400 from the server) ended without its hand-over.
   serr=$(jq -s -r '[.[] | select(.type == "message" or .type == "message_end") | .message | select(.role == "assistant")]
                    | last | select(.stopReason == "error") | (.errorMessage // "error")' ".agent/sessions/iter-$n4.jsonl" 2>/dev/null | head -c 300)
-  # the hand-over's own hard stop aborts the last request ("This operation was aborted"): that is not a server error
   if [ -n "$serr" ] && grep -q '^\[wrapup\] abort' ".agent/sessions/iter-$n4.stderr" 2>/dev/null && [[ $serr == *aborted* ]]; then serr=""; fi
   [ -n "$serr" ] && log "WARNING: session $i ended with a model-server error: $serr"
   searches=$(grep -c '^\[research\] search' "$err" 2>/dev/null); searches=${searches:-0}
@@ -1314,13 +1111,11 @@ The human sent you $nmsg message(s) while no session could take them. Read them 
      web_searches: $web_searches, web_fetches: $web_fetches, asks_filed: $asks_filed, human_messages: $human_messages, human_interrupt: $human_interrupt, handover_mode: $handover_mode,
      handover_in_task: $handover_in_task, handover_guard: $handover_guard,
      session_error: (if $session_error == "" then null else $session_error end), harness_id: $harness_id, harness: $harness}' >> "$LEDGER"
-  # A task that keeps running without finishing is flagged for the humans (the split nudge in the prompt starts at 5).
   runs=$(task_runs "$task")
   if [ "$(status_of "$task")" != done ] && [ "$runs" -ge "$STALL_SESSIONS" ] && [ $(( (runs - STALL_SESSIONS) % 4 )) -eq 0 ]; then
     log "STALLED: $task has run $runs sessions without finishing"
     [ -n "${TEAM_DIR:-}" ] && tev stalled "$task" "$runs sessions"
   fi
-  # A job that makes no progress goes back to the lead, which decides what next (Lab v2 above).
   if [ -f .agent/job ] && [ "$no_progress" -ge "$JOB_NO_PROGRESS" ]; then
     job_end "no progress: $no_progress sessions without an agent commit"; no_progress=0; job_still=0; continue
   fi

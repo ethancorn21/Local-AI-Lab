@@ -1,32 +1,3 @@
-/**
- * wrapup: make "flush memory, commit, stop" a rule the harness enforces when a loop session's context gets long.
- *
- * Why code and not AGENTS.md: agents told to stop after a compaction summary kept working instead (hollowdeep
- * iterations compacted 2-3 times, then hit the 45 min timeout with nothing committed). So:
- *  - soft limit: after a turn that ends in tool calls with context >= SOFT, steer the agent with a hand-over message
- *  - compaction is always cancelled: a summary lets the session run on with a blurred memory of its own work
- *  - hard stop: MAX_TURNS turns after the steer, or context >= HARD, abort and exit; the driver commits leftovers
- *  - driver signal: when the driver writes .agent/wrapup-now in a prep session (the task being prepared can be built
- *    now, or other work is free), or .agent/handover-now in a build session (a faster agent takes the task over, team
- *    mode, 2026-10-06), the same steer, tool limit and hard stop apply, with DRIVER_TURNS turns
- *  - a carve session (WRAPUP_CARVE=1, team mode, 2026-10-07: an idle agent writes new tasks carved out of a task another
- *    agent builds) is a prep session whose output is those task files and WRAPUP_PREP_FILE, the carve list: its own
- *    wording, no notes checkpoint
- *  - a prep session (WRAPUP_PREP_FILE set) hands over into its notes file, not the task's hand-over; and once its
- *    context reaches PREP_CHECKPOINT with no notes file yet, it is told to write what it has now and go on (agent b,
- *    2026-10-05: read ~90k tokens for 231, then tried to write all its notes in one last call at the window's edge;
- *    llama.cpp ignores the hand-over thinking cap, the call was cut off by the output limit, and 27 minutes left
- *    nothing - "write it early" in the prompt did not hold)
- * Markers go to stderr as "[wrapup] ..." so the driver can record them in the ledger.
- * Limits sized for the 150k vLLM window from measured hand-overs (iters 100-199: median 11.4k tokens from steer to
- * end, p90 20.4k, max 27.9k; the notes are committed in the first few of those): 120k soft / 142k hard. Hand-over
- * thinking is capped at HANDOVER_THINKING tokens per response.
- * Window edge: vLLM rejects a request whose prompt + max_tokens exceeds the window (Pi asks for 32,768), so past
- * CLAMP_FROM each request's prompt is counted exactly with the server's /tokenize and max_tokens (and the thinking
- * budget) shrunk to the room left; a prompt with no usable room left ends the session (the driver saves the work).
- * Env overrides are for testing only: WRAPUP_SOFT_TOKENS, WRAPUP_HARD_TOKENS, WRAPUP_MAX_TURNS, WRAPUP_WINDOW_TOKENS,
- * WRAPUP_CLAMP_FROM.
- */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { appendFileSync, existsSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
@@ -34,15 +5,14 @@ import { join } from "node:path";
 const SOFT = Number(process.env.WRAPUP_SOFT_TOKENS ?? 120000);
 const HARD = Number(process.env.WRAPUP_HARD_TOKENS ?? 142000);
 const WINDOW = Number(process.env.WRAPUP_WINDOW_TOKENS ?? 150000);
-const CLAMP_FROM = Number(process.env.WRAPUP_CLAMP_FROM ?? 85000); // below this, prompt + 32k output always fits
+const CLAMP_FROM = Number(process.env.WRAPUP_CLAMP_FROM ?? 85000);
 const LLM = process.env.LLM_URL ?? "http://127.0.0.1:8080";
 const MIN_ROOM = 1024;
-// Where the hand-over notes go (the driver exports its HANDOVER_MODE): PROGRESS.md, or the task file's "## Hand-over".
 const TASK_HANDOVER = process.env.WRAPUP_HANDOVER === "task";
 const MAX_TURNS = Number(process.env.WRAPUP_MAX_TURNS ?? 10);
 const HANDOVER_THINKING = Number(process.env.WRAPUP_HANDOVER_THINKING ?? 2048);
-const PREP_FILE = process.env.WRAPUP_PREP_FILE ?? "";   // a prep session: these notes are its only output
-const CARVE = process.env.WRAPUP_CARVE === "1";   // a carve session: its output is new task files and PREP_FILE, the carve list
+const PREP_FILE = process.env.WRAPUP_PREP_FILE ?? "";
+const CARVE = process.env.WRAPUP_CARVE === "1";
 const DRIVER_TURNS = Number(process.env.WRAPUP_DRIVER_TURNS ?? 4);
 const PREP_CHECKPOINT = Number(process.env.WRAPUP_PREP_CHECKPOINT_TOKENS ?? Math.round(SOFT * 0.6));
 
@@ -81,13 +51,8 @@ const prepMessage = (why: string) => CARVE ? carveMessage(why) :
 	`3. End your turn with no further tool calls.\n` +
 	`The harness ends this session after a few more turns regardless.`;
 
-// After the hand-over message, tools are limited to the hand-over itself (enforced, not requested: iteration 66 kept
-// debugging failing tests for all its remaining turns and was cut off without saving its notes).
 const MEMORY_FILE = /(^|\/)(PROGRESS|DECISIONS|CODEMAP)\.md$|(^|\/)codemap\/.+\.md$|(^|\/)tasks\/((prep|carve)\/)?[^/]+\.md$/;
 const READERS = /^(cat|head|tail|grep|wc|sed)\b(.*)$/;
-// Split a shell command on unquoted ; && || | and newlines. Quoted text becomes the placeholder Q, so a ';' or '>'
-// inside a commit message is not mistaken for a command separator or a redirect (iteration 81's commits were blocked
-// that way).
 const splitShell = (cmd: string): string[] => {
 	const segs: string[] = []; let cur = ""; let q: string | null = null;
 	for (let i = 0; i < cmd.length; i++) {
@@ -103,12 +68,12 @@ const splitShell = (cmd: string): string[] => {
 	return segs;
 };
 const segmentAllowed = (raw: string): boolean => {
-	const seg = raw.replace(/\s*\d?>&\d\s*|\s*\d?>\s*\/dev\/null\s*/g, " ").trim();   // stderr/stdout plumbing is fine
+	const seg = raw.replace(/\s*\d?>&\d\s*|\s*\d?>\s*\/dev\/null\s*/g, " ").trim();
 	if (!seg) return true;
-	if (seg.includes(">")) return false;                            // writes go through the edit/write tools only
+	if (seg.includes(">")) return false;
 	if (/^cd\s+\S+$/.test(seg) || /^(ls|pwd|echo)\b/.test(seg)) return true;
 	if (/^git\s+(-C\s+\S+\s+)?(add|commit|status|diff|log|show|rev-parse)\b/.test(seg)) return true;
-	const m = seg.match(READERS);                                     // readers only on memory files (or a pipe)
+	const m = seg.match(READERS);
 	if (!m) return false;
 	return m[2].split(/\s+/).filter((a) => a && a !== "Q" && !a.startsWith("-") && !/^[0-9,p]+$/.test(a))
 		.every((f) => MEMORY_FILE.test(f));
@@ -125,7 +90,6 @@ export default function (pi: ExtensionAPI) {
 	let stopping = false;
 	let turnLimit = MAX_TURNS;
 	let checkpointed = false;
-	// In the TUI (loop viewer) stderr would draw over the screen: the driver passes a marker file instead.
 	const mark = (msg: string) => {
 		const line = `[wrapup] ${msg}`;
 		if (process.env.PI_LOOP_MARKERS) appendFileSync(process.env.PI_LOOP_MARKERS, line + "\n");
@@ -140,10 +104,6 @@ export default function (pi: ExtensionAPI) {
 			? prepMessage(`CONTEXT LIMIT: this session's context is at ${tokens} tokens, past the ${SOFT}-token limit.`)
 			: message(tokens), { deliverAs: "steer" });
 	};
-	// The driver's signal: a steer from outside the session (a prep session whose task can be built now, or a build
-	// session whose task a faster agent takes over). Each kind has its own file, so a prep signal left behind never ends
-	// a build session. Delivered once a second at most, like the human's messages, and only while the agent runs (a
-	// steer needs a running agent).
 	const signal = join(process.cwd(), ".agent", PREP_FILE ? "wrapup-now" : "handover-now");
 	let running = false;
 	pi.on("agent_start", async () => { running = true; });
@@ -170,7 +130,6 @@ export default function (pi: ExtensionAPI) {
 	const tokensNow = (ctx: any, event?: any) =>
 		ctx.getContextUsage()?.tokens ?? event?.message?.usage?.totalTokens ?? 0;
 
-	// Exact prompt size from the model server (same chat template, tools and kwargs as the real request).
 	const promptTokens = async (p: any): Promise<number | undefined> => {
 		try {
 			const r = await fetch(`${LLM}/tokenize`, {
@@ -185,12 +144,11 @@ export default function (pi: ExtensionAPI) {
 	pi.on("before_provider_request", async (event: any, ctx: any) => {
 		const p = event.payload;
 		if (!p || typeof p !== "object" || !Array.isArray(p.messages)) return;
-		// Hand-over turns need little deliberation: cap their thinking (overrides thinking-budget.ts, which loads first).
 		let out = steered ? { ...p, thinking_token_budget: HANDOVER_THINKING } : p;
 		if (tokensNow(ctx) >= CLAMP_FROM) {
 			const key = "max_completion_tokens" in out ? "max_completion_tokens" : "max_tokens";
 			const want = out[key] ?? 32768;
-			const n = (await promptTokens(out)) ?? tokensNow(ctx) + 20000; // no count: assume a large tool result
+			const n = (await promptTokens(out)) ?? tokensNow(ctx) + 20000;
 			const room = WINDOW - n - 64;
 			if (room < MIN_ROOM) { stop(ctx, `window full: prompt=${n}`); return; }
 			if (room < want) {
@@ -230,7 +188,7 @@ export default function (pi: ExtensionAPI) {
 					`builds the task reads all of it.`, { deliverAs: "steer" });
 				return;
 			}
-			if (tokens >= SOFT && continuing) steer(tokens); // a turn without tool calls is the agent finishing anyway
+			if (tokens >= SOFT && continuing) steer(tokens);
 		} catch (err) {
 			mark(`error ${err}`);
 		}
@@ -240,7 +198,7 @@ export default function (pi: ExtensionAPI) {
 		const tokens = event.preparation?.tokensBefore ?? tokensNow(ctx);
 		mark(`compaction cancelled reason=${event.reason} tokens=${tokens}`);
 		if (event.reason === "overflow") stop(ctx, "context overflow");
-		else if (!steered) steer(tokens); // context jumped past Pi's threshold in one turn, before the soft check saw it
+		else if (!steered) steer(tokens);
 		return { cancel: true };
 	});
 }

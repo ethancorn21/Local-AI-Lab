@@ -52,7 +52,7 @@ def field(text, name):
     return m.group(1) if m else None
 
 
-def norm(p):   # the same as agent-team-lib's touches_of
+def norm(p):
     p = re.sub(r"^\./", "", p)
     p = re.sub(r"/?\*+$", "", p)
     p = re.sub(r"/+$", "", p)
@@ -71,7 +71,7 @@ def overlap(x, y):
     return x == "." or y == "." or x == y or x.startswith(y + "/") or y.startswith(x + "/")
 
 
-def box_lines(text):   # (ticked, first line) per box above the hand-over, numbered from 1 as task_boxes numbers them
+def box_lines(text):
     out = []
     for line in text.split("\n## Hand-over", 1)[0].splitlines():
         m = BOX.match(line)
@@ -93,13 +93,13 @@ def key_of(tid):
     return str(int(m.group(0))) if m else tid
 
 
-def canon(tid):   # 025b and 25b are one task
+def canon(tid):
     m = re.match(r"(\d+)([a-z]*)", tid)
     return str(int(m.group(1))) + m.group(2) if m else tid
 
 
 def status(text):
-    m = re.match(r"\s*Status:\s*([A-Za-z-]+)", text or "", re.I)   # the first word (agent-loop status_of)
+    m = re.match(r"\s*Status:\s*([A-Za-z-]+)", text or "", re.I)
     return m.group(1).lower() if m else ""
 
 
@@ -225,7 +225,7 @@ def apply(task_file, carved_file):
         print(f"no task file {task_file}", file=sys.stderr)
         return 1
     lines = text.splitlines(keepends=True)
-    above, where = True, []   # (line index, ticked, first line) per box above the hand-over
+    above, where = True, []
     for i, line in enumerate(lines):
         if line.startswith("## Hand-over"):
             above = False

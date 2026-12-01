@@ -31,7 +31,7 @@ def main():
                                    include_tables=True, include_links=False, include_comments=False, favor_recall=True)
         meta = trafilatura.extract_metadata(html)
         title = (meta.title if meta else "") or ""
-        if not text:  # extraction found no main content: fall back to all visible text
+        if not text:
             text = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", html)
             text = re.sub(r"(?s)<[^>]+>", " ", text)
             text = re.sub(r"[ \t]+", " ", re.sub(r"\n\s*\n+", "\n\n", text)).strip()
@@ -46,5 +46,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception as e:  # reported to the agent as a tool error
+    except Exception as e:
         print(json.dumps({"error": f"{type(e).__name__}: {e}"[:500]}))

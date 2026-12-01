@@ -140,7 +140,7 @@ def main():
             continue
         tid, name = m.group(1), m.group(2)
         first = open(f).readline()
-        m = re.match(r"\s*status:\s*([a-z-]+)", first.lower())   # the first word (agent-loop status_of)
+        m = re.match(r"\s*status:\s*([a-z-]+)", first.lower())
         status[tid] = m.group(1) if m else ""
         names[tid] = name
     act_lines, arc_lines = read(ACTIVE), read(ARCHIVE)
@@ -150,10 +150,6 @@ def main():
     sections = load_archive(arc_lines)
     before = sorted(hashlib.sha256(text(e).encode()).hexdigest() for e in entries + [e for s in sections.values() for e in s])
 
-    # Per task, oldest first: what is already archived (moved earlier), then the active entries in file order.
-    # Finished task: everything to the archive. Open task: its newest KEEP entries stay in front of the agent, older
-    # ones go to the archive (a reopened task gets back only its newest). Untagged and PITFALL/LESSON entries never
-    # move, and neither do the entries of a task id without a task file (it may exist on another agent's branch).
     archived = {id(e) for es in sections.values() for e in es}
     history = collections.OrderedDict((tid, list(es)) for tid, es in sections.items())
     for e in entries:
@@ -174,8 +170,8 @@ def main():
         if to_archive:
             sections[tid] = to_archive
     tagged = lambda e: task_of(e) and not STICKY.search(e[0])
-    keep = [e for e in entries if not tagged(e) or id(e) in stay]          # active entries, original order
-    keep += [e for es in history.values() for e in es if id(e) in archived and id(e) in stay]   # moved back, at the end
+    keep = [e for e in entries if not tagged(e) or id(e) in stay]
+    keep += [e for es in history.values() for e in es if id(e) in archived and id(e) in stay]
 
     after = sorted(hashlib.sha256(text(e).encode()).hexdigest() for e in keep + [e for s in sections.values() for e in s])
     if before != after:
@@ -201,7 +197,6 @@ def main():
         idx += ["", IDX_END]
     act_out = ["\n".join(prefix).rstrip("\n"), ""] + (idx + [""] if idx else []) + ["\n".join([text(e), ""]) for e in keep]
     new_act = "\n".join(act_out).rstrip("\n") + "\n"
-    # an archive emptied by reopens is rewritten (header only), never left holding entries that moved back
     new_arc = "\n".join(arc_out).rstrip("\n") + "\n" if sections or arc_lines else None
 
     changed = False
@@ -218,6 +213,6 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except Exception as exc:  # never half-write; the driver logs and carries on
+    except Exception as exc:
         print(f"decisions-archive: {exc}", file=sys.stderr)
         sys.exit(1)

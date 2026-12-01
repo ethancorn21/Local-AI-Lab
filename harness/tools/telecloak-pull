@@ -57,7 +57,7 @@ def reply(project, text, **extra):
     if project:
         body["project"] = project
         p = project_dir(project)
-        if p is not None and not confidential(p):   # a plain project's results go plain too; status of all stays sealed
+        if p is not None and not confidential(p):
             body["plain"] = True
     try:
         r = ssh(["send"], json.dumps(body))
@@ -267,7 +267,7 @@ def main():
             except subprocess.TimeoutExpired:
                 pass
         if time.time() - t0 < 2:
-            time.sleep(2)   # the relay long-polls; a fast return means nothing to wait on, so don't spin
+            time.sleep(2)
 
 
 if __name__ == "__main__":

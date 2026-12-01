@@ -35,7 +35,7 @@ def pytest_collection_modifyitems(config, items):
     if not os.environ.get("AGENT_TEST_LOCK") or os.environ.get("AGENT_TIMING") == "1":
         return
     word = os.environ.get("AGENT_TEST_LOCK_EXCLUSIVE", "perf")
-    if any(_timing(str(a), word) for a in config.args):   # named on the command line: wanted
+    if any(_timing(str(a), word) for a in config.args):
         return
     out = [i for i in items if _timing(i.nodeid, word)]
     if not out:

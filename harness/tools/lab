@@ -82,7 +82,6 @@ def journal(who, event, proj="", task="", detail=""):
         fh.write(json.dumps(row, separators=(",", ":")) + "\n")
 
 
-# ---- leads
 def lock(name):
     return os.path.join(LEAD, f"{name}.lock")
 
@@ -103,7 +102,6 @@ def refresh(who):
             write(lock(name), f"{who} {int(time.time())}\n")
 
 
-# ---- tasks and workers
 def status_of(path):
     m = re.match(r"\s*Status:\s*([A-Za-z-]+)", read(path).split("\n", 1)[0], re.I)
     return m.group(1).lower() if m else "?"
@@ -177,7 +175,6 @@ def worker_line(name, wid, w, held):
     out = f"  {wid}  {card:<8} {'job ' + job.split('/')[-1].removesuffix('.md') if job else 'no job'}  |  {state}"
     if mine:
         out += f"  |  holds {' '.join(mine)}"
-    # background verify (agent-team-lib): done claims whose test run is queued or going, and a rejected one to rebuild
     queued = [l.split("\t")[1].split("/")[-1].split("-")[0] for l in read(os.path.join(a, "bgv", "queue")).splitlines() if l.count("\t") == 2]
     if queued:
         out += f"\n      testing in the background: {' '.join(queued)}"
@@ -203,7 +200,6 @@ def open_asks(name):
                 yield wid, f[:-3], os.path.join(d, f), field(body, "task"), req
 
 
-# ---- verbs
 def board(who):
     for name in projects():
         main = os.path.join(PROJECTS, name)
@@ -295,7 +291,7 @@ def run(who, args):
     if mine:
         print(f"  {wid} still holds {' '.join(mine)}: half-built work there stays on branch agent/{wid} until you give it a job")
     fix = read(os.path.join(a, "bgv", "fix")).strip()
-    if fix and fix != t["file"]:   # background verify (agent-team-lib): a rejected task goes before new work
+    if fix and fix != t["file"]:
         print(f"  {wid} first rebuilds {fix.split('/')[-1].removesuffix('.md')}, which failed its background test run; this job comes after")
     if not alive(os.path.join(a, "loop.pid")):
         print(subprocess.run(["agent-start", w], capture_output=True, text=True).stdout.strip().split("\n")[0])

@@ -68,11 +68,11 @@ DOT, ELBOW = "⏺", "⎿"
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 FORMATTER = Terminal256Formatter(style="monokai" if BG == "dark" else "xcode") if highlight else None
 ANSI = re.compile(r"\033\[[0-9;?]*[A-Za-z]")
-CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")   # every control character but tab and newline
+CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 LOG_LINE = re.compile(r"^\d{4}-\d\d-\d\d (\d\d:\d\d:\d\d) (.*)$")
 DIFF_LINES, WRITE_LINES, OUTPUT_LINES = 40, 12, 6
 
-lock = threading.RLock()   # re-entrant: Ctrl-C can land while the main thread holds it
+lock = threading.RLock()
 ui = {"cols": 80, "input": "", "thinking": True, "label": "", "t0": time.time(), "phase": "", "sprint": "",
       "composing": None, "project": None, "session_file": None, "ended": None, "loop_on": True,
       "sess_on": True, "loop_last": None}
@@ -162,8 +162,6 @@ def pid_alive(name):
         return False
 
 
-# ---------------------------------------------------------------- syntax highlighting
-
 LEXERS = {}
 
 
@@ -184,12 +182,10 @@ def hl(line, lx, bg=""):
     """One line of code with syntax colours; with bg, the background survives the formatter's resets."""
     if not lx:
         return bg + line
-    return bg + highlight(line, lx, FORMATTER).rstrip("\n")   # the 256-colour formatter only resets the foreground
+    return bg + highlight(line, lx, FORMATTER).rstrip("\n")
 
 
-# ---------------------------------------------------------------- the screen: finished lines, then the footer
-
-TAIL = ["\n\n"]   # last two visible characters written, so blocks get exactly one blank line between them
+TAIL = ["\n\n"]
 
 
 class Screen:
@@ -226,7 +222,7 @@ class Screen:
             rows = footer(cols)
             if not text and rows == self.drawn and cols == ui["cols"]:
                 return
-            if text and not TAIL[0].endswith("\n"):   # the footer starts on a row of its own
+            if text and not TAIL[0].endswith("\n"):
                 text += "\n"
                 TAIL[0] = TAIL[0][-1] + "\n"
             sys.stdout.write("\033[?2026h" + self.erase(cols) + text + "\r\n".join(rows) + "\033[?2026l")
@@ -295,9 +291,7 @@ def status():
     return " | ".join(parts)
 
 
-# ---------------------------------------------------------------- status: model server, loop state, sprint
-
-VLLM_LAST = [None]   # (time, generation_tokens_total) for the vLLM rate
+VLLM_LAST = [None]
 
 
 def vllm_phase():
@@ -355,7 +349,7 @@ def sprint_line():
 def status_loop():
     state = {}
     while True:
-        try:   # this thread keeps the footer alive: nothing may end it
+        try:
             try:
                 ui["phase"] = llama_phase(state)
             except Exception:
@@ -364,7 +358,7 @@ def status_loop():
                 ui["loop_on"], ui["sess_on"] = pid_alive("loop.pid"), pid_alive("pi.pid")
                 if ui["session_file"]:
                     ui["ended"] = os.path.getmtime(ui["session_file"])
-                if time.time() - state.get("sprint_t", 0) > 15:   # merges move it; a few seconds of lag is fine
+                if time.time() - state.get("sprint_t", 0) > 15:
                     state["sprint_t"] = time.time()
                     ui["sprint"] = sprint_line()
             SCREEN.flush()
@@ -372,8 +366,6 @@ def status_loop():
             pass
         time.sleep(1)
 
-
-# ---------------------------------------------------------------- talking to the agent
 
 def send(msg, now):
     d = os.path.join(ui["project"], ".agent", "inbox")
@@ -432,7 +424,7 @@ def input_loop(fd):
                         ui["input"] = ""
                         send(msg, now=True)
                     continue
-                m = re.match(rb"\033(\[[0-9;?]*[ -/]*[@-~]|O.|.)", buf, re.S)   # arrow keys etc.: ignored
+                m = re.match(rb"\033(\[[0-9;?]*[ -/]*[@-~]|O.|.)", buf, re.S)
                 buf = buf[m.end():] if m else buf[1:]
                 continue
             buf = buf[1:]
@@ -456,8 +448,6 @@ def input_loop(fd):
                 buf = buf[j:]
         SCREEN.flush()
 
-
-# ---------------------------------------------------------------- rendering Pi's events
 
 def md(line, fence):
     """Assistant text, one line: code fences highlighted, headers and **bold** bold, `code` cyan."""
@@ -564,11 +554,11 @@ class Renderer:
         self.reset()
 
     def reset(self):
-        self.mode = None          # thinking / text / None
+        self.mode = None
         self.text, self.fence, self.first_line = "", None, True
         self.pend, self.think_rows, self.ended = "", 0, False
         self.t_think, self.user_msgs, self.last_header, self.t_event = 0.0, 0, None, time.time()
-        self.tools = {}           # running tools: toolCallId -> [name, args, started, latest output line]
+        self.tools = {}
 
     def interject(self, s):
         """A line from the viewer itself (the human's message, a toggle) in the middle of the stream. The line being
@@ -583,7 +573,7 @@ class Renderer:
         self.mode = None
 
     def think_row(self, text):
-        if not self.think_rows and not text.strip():   # blank lines before the first words
+        if not self.think_rows and not text.strip():
             return
         out(f"{GREY}{ITAL}{'  ' if self.think_rows else '✻ '}{text}{RST}\n")
         self.think_rows += 1
@@ -608,7 +598,7 @@ class Renderer:
         while "\n" in self.text or (final and self.text):
             line, _, rest = self.text.partition("\n")
             self.text = rest
-            if self.first_line and not line.strip():   # leading blank lines of an answer
+            if self.first_line and not line.strip():
                 continue
             shown, self.fence = md(line, self.fence)
             prefix = f"{DOT} " if self.first_line else "  "
@@ -637,7 +627,7 @@ class Renderer:
             s += f" (+{len(self.tools) - 1} more)" if len(self.tools) > 1 else ""
             return s + (f" · {line}" if line else "")
         c = ui["composing"]
-        if c:   # vLLM sends a long argument in a few big chunks: the count can sit still while the model writes
+        if c:
             return f"writing a {c[0]} call ({k(c[1])} chars so far){quiet}"
         if self.mode == "thinking":
             return f"thinking · {dur(now - self.t_think)}" + ("" if ui["thinking"] else " (hidden: Ctrl-T shows it)")
@@ -645,7 +635,7 @@ class Renderer:
             return "answering"
         if self.ended:
             return "session finished: the driver takes over"
-        if re.search(r"\bgen(erating)?\b", ui["phase"]):   # generating, yet nothing streams: a tool call held back
+        if re.search(r"\bgen(erating)?\b", ui["phase"]):
             return f"the model is writing its next tool call (shown when complete){quiet}"
         if "reading prompt" in ui["phase"]:
             return f"the model is reading the prompt{quiet}"
@@ -665,7 +655,7 @@ class Renderer:
                 if ui["thinking"]:
                     self.pend += d.get("delta", "")
                     self.commit_think()
-                elif self.pend:   # just hidden: keep what was already shown
+                elif self.pend:
                     self.commit_think(final=True)
             elif dt == "thinking_end" and self.mode == "thinking":
                 self.commit_think(final=True)
@@ -693,7 +683,7 @@ class Renderer:
             msg = e["message"]
             text = "".join(c.get("text", "") for c in (msg.get("content") or []) if isinstance(c, dict)).strip()
             self.user_msgs += 1
-            if self.user_msgs == 1:   # the loop's prompt for this session
+            if self.user_msgs == 1:
                 head, sep, extra = text.partition("The human sent you")
                 out(f"{GREY}❯ {clip(head.strip().replace(chr(10), ' '), 200)}{RST}\n")
                 if sep:
@@ -712,14 +702,14 @@ class Renderer:
             if e.get("toolName") == "ask_human":
                 req = str((e.get("args") or {}).get("request", "")).splitlines()
                 out("".join(f"  {YEL}│ {l}{RST}\n" for l in req[:12]))
-        elif t == "tool_execution_update":   # a command's output so far: its latest line goes on the activity row
+        elif t == "tool_execution_update":
             tool = self.tools.get(e.get("toolCallId"))
             lines = [l.strip() for l in result_text(e, "partialResult").splitlines() if l.strip()]
             if tool and lines:
                 tool[3] = lines[-1]
         elif t == "tool_execution_end":
             name, args = self.tools.pop(e.get("toolCallId"), [e.get("toolName"), {}])[:2]
-            if self.last_header != e.get("toolCallId"):   # tools ran in parallel: say which one this result is
+            if self.last_header != e.get("toolCallId"):
                 gap()
                 out(f"{GREY}{DOT}{RST} {GREY}{ANSI.sub('', tool_header(name, args))}{RST}\n")
             out(render_result(name, args, e))
@@ -734,8 +724,6 @@ class Renderer:
 
 R = Renderer()
 
-
-# ---------------------------------------------------------------- following a project
 
 def log_start(path, n):
     """Byte offset in the loop log just after session n's 'iteration n:' line, so the view starts with everything
@@ -766,7 +754,7 @@ def follow(project):
                     pass
             continue
         files = sorted(glob.glob(os.path.join(project, ".agent/sessions/iter-*.jsonl")))
-        if fh is None and files:   # first the newest session, so the log can start where that session started
+        if fh is None and files:
             current = files[-1]
             fh = open(current, errors="replace")
             n = int(os.path.basename(current)[5:9])
@@ -776,7 +764,7 @@ def follow(project):
             log = open(log_path, "rb")
             log.seek(log_start(log_path, n))
         if log:
-            if os.path.getsize(log_path) < log.tell():   # rewritten
+            if os.path.getsize(log_path) < log.tell():
                 log.seek(0)
             for raw in iter(log.readline, b""):
                 log_buf += raw
@@ -784,7 +772,7 @@ def follow(project):
                     break
                 text, log_buf = log_buf.decode("utf-8", "replace").rstrip("\n"), b""
                 yield {"type": "_loop", "line": clean(text)}
-        files = sorted(glob.glob(os.path.join(project, ".agent/sessions/iter-*.jsonl")))   # again: lines came first
+        files = sorted(glob.glob(os.path.join(project, ".agent/sessions/iter-*.jsonl")))
         if files and files[-1] != current:
             current, buf = files[-1], ""
             fh = open(current, errors="replace")
@@ -808,8 +796,6 @@ def start_session(path, n):
                     pass
     except OSError:
         pass
-    # The task's name only: the operator reads the name, not the task or session number (Ethan 2026-10-06). The
-    # header carries the start time instead, so consecutive sessions on one task stay apart in the scrollback.
     m = re.match(r"tasks/(\d+[a-z]*)-(.+)\.md$", task)
     short = m.group(2).replace('-', ' ') if m else task
     ui.update(label=short, t0=t0, session_file=path,
@@ -830,7 +816,7 @@ def loop_line(line):
         except ValueError:
             ts = time.time()
         ui["loop_last"] = (ts, m.group(2))
-    if re.search(r" iteration \d+: ", line):   # the session header says it
+    if re.search(r" iteration \d+: ", line):
         return
     if SCREEN.kind != "loop":
         gap()
@@ -870,7 +856,7 @@ def main():
         source = follow(ui["project"])
         INTERACTIVE = TTY and sys.stdin.isatty()
     if TTY:
-        sys.stdout.write("\033[?25l" + ("\033[?2004h" if INTERACTIVE else ""))   # hide the cursor; bracketed paste
+        sys.stdout.write("\033[?25l" + ("\033[?2004h" if INTERACTIVE else ""))
     if INTERACTIVE:
         fd = sys.stdin.fileno()
         old = termios.tcgetattr(fd)
@@ -882,7 +868,7 @@ def main():
     try:
         for e in source:
             if e is not None:
-                with lock:   # the footer reads the renderer's state from the other threads
+                with lock:
                     t = e.get("type")
                     if t == "_session":
                         start_session(e["path"], e["n"])
@@ -890,7 +876,7 @@ def main():
                         loop_line(e["line"])
                     else:
                         R.event(e)
-                if time.time() - last < 0.05:   # catching up: redraw at most 20 times a second
+                if time.time() - last < 0.05:
                     continue
             SCREEN.flush()
             last = time.time()

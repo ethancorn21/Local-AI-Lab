@@ -30,10 +30,9 @@ def parse(lines):
         f = (line.rstrip("\n").split("\t") + ["", "", ""])[:4]
         tid = f[0].strip()
         parent = re.match(r"\d+", tid).group(0)
-        # a subtask's dependency on its own parent is void (the parent waits for its subtasks), as in unmet_deps
         deps = {norm(d) for d in f[1].split() if not (tid != parent and d.isdigit() and int(d) == int(parent))}
         tasks[tid] = {"deps": deps, "shares": set(f[2].split()), "touches": f[3].split()}
-    for t in tasks.values():   # dependencies outside the open plan are finished (or are 000/999)
+    for t in tasks.values():
         t["deps"] &= set(tasks)
     return tasks
 
@@ -73,7 +72,7 @@ def replay(tasks, agents, shared_rule):
             return rounds, sorted(set(tasks) - done), held
         rounds += 1
         done |= set(running)
-        for pair in waited:   # once per round, however many agents looked at it
+        for pair in waited:
             held[pair] = held.get(pair, 0) + 1
     return rounds, [], held
 
@@ -98,7 +97,7 @@ def main():
               + ", ".join(f"{t} (waits on {' '.join(sorted(tasks[t]['deps']))})" for t in stuck))
         return 4
     ruled, _, held = replay(tasks, agents, True)
-    if ruled < free + max(2, -(-free // 4)):   # within 2 rounds or a quarter: the shared files cost little
+    if ruled < free + max(2, -(-free // 4)):
         return 0
     worst = sorted(held.items(), key=lambda kv: -kv[1])[:5]
     files = {}

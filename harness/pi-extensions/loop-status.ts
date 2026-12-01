@@ -1,12 +1,3 @@
-/**
- * loop-status: makes Pi's own TUI the agent-loop viewer. Active only when the driver sets PI_LOOP=1.
- *  - footer status next to Pi's context usage: iteration, task, live generation speed, elapsed time
- *    (speed = growth of vLLM's generation-token counter, read from the model server's /metrics every 2 s)
- *  - when the agent has finished and Pi would wait for input, exit, so the driver can start the next iteration
- *  - a turn that ends with tool-call markup as plain text (a malformed call: nothing ran) gets a follow-up asking the
- *    agent to re-issue it, at most MAX_RETRIES times per session (iterations 100 and 144 ended on such a message)
- * Env from the driver: PI_LOOP_ITER, PI_LOOP_TASK. LLM_URL overrides the metrics host (default 127.0.0.1:8080).
- */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { appendFileSync } from "node:fs";
 
@@ -66,7 +57,6 @@ export default function (pi: ExtensionAPI) {
 			{ deliverAs: "followUp" });
 	});
 
-	// The loop has no human to answer: once the agent is done, leave, so the driver moves on.
 	pi.on("agent_settled", async (_event: any, ctx: any) => {
 		if (timer) clearInterval(timer);
 		ctx.shutdown();

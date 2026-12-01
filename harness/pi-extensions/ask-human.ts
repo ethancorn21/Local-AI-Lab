@@ -1,22 +1,3 @@
-/**
- * ask-human: the agent's way to ask the human for something only a person can do: hardware, accounts or credentials,
- * anything outside this VM, a decision the acceptance criteria do not settle.
- *  - The request is written to .agent/asks/<nnn>.md in the project. Terminal control characters and bidi overrides
- *    are stripped: the human reads it in a terminal, where escape sequences could rewrite the screen or set the
- *    clipboard.
- *  - Its text goes to the human through `ring-doorbell --ask <nnn>` (stdin): the AI box encrypts it (telecloak) and
- *    sends it over Telegram; the agent never handles keys or tokens. The human answers from the telecloak app, or with
- *    `agent-talk` on this VM (a live conversation with a fresh agent in the project, or a short typed reply).
- *  - blocking (default): this task waits for the answer; the loop works on other tasks meanwhile and comes back to this
- *    one first once the human has answered (agent-loop, "Requests to the human").
- *  - recommend (required unless human_only): the option the agent would pick. When the loop has had nothing else to
- *    build for ASK_AUTO_MIN minutes (default 120) and the request is still open, the loop answers it: go ahead with
- *    this recommendation (agent-loop, ask_deadline). A request without one would leave the agent idle on the human.
- *  - human_only: hardware | credential | money | account | outside-vm - what only a person can do, whatever the agent
- *    decides. Those requests keep waiting for the human. A fixed list, so "I would rather not decide" is not a reason.
- * Markers "[ask] ..." go to PI_LOOP_MARKERS (or stderr) for the loop ledger.
- * Env: RING_DOORBELL (default ~/bin/ring-doorbell); PI_LOOP_TASK and PI_LOOP_ITER come from the driver.
- */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execFile, execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
@@ -88,8 +69,6 @@ export default function (pi: ExtensionAPI) {
 			})),
 		}),
 		async execute(_id, params: any) {
-			// A prep session prepares a task nobody has started: its questions go into the notes (the driver's prompt says
-			// so; this makes it so - a request would ping the human and hold the task).
 			if (process.env.PI_LOOP_PREP) {
 				throw new Error("prep session: the human is not asked during prep - write the question into your prep notes");
 			}

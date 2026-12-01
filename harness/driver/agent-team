@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# agent-team : several coding agents on one project at the same time.
-#   agent-team init <name> [ids...]   set up ~/projects/<name> (a folder with a GOAL.md) for a team (default ids: a b)
-#   agent-team add <name> <id>        add an agent to an existing team (a new GPU); start it with agent-team start
-#   agent-team start <name>         start every agent's loop in the background
-#   agent-team stop <name> [--now]    stop them (after the current sessions, or now)
-#   agent-team restart <name>         after a harness change: running agents finish their session, then start again
-#   agent-team status <name>          who works on what, waits, merges and conflicts
-# Layout: ~/projects/<name> is the main checkout (branch main: finished, merged work; nobody works in it), each agent
-# works in ~/projects/<name>.<id> (a git worktree on branch agent/<id>). Each agent's settings (model server, Pi config
-# dir, hand-over limits) come from ~/.agent-kit/agents/<id>.env and are copied into the worktree's .agent/team.env,
-# which agent-loop reads, so `agent-start <name>.<id>` (or telecloak) starts that agent correctly too.
-# The rules (claims, Depends on / Touches, sync, merge into main) live in agent-loop's team mode: agent-team-lib.
 set -euo pipefail
 export PATH="$HOME/.npm-global/bin:$HOME/bin:$PATH"
 cmd=${1:-}; name=${2:-}
@@ -23,7 +11,7 @@ check_id() {
   [ -f "$HOME/.agent-kit/agents/$1.env" ] || { echo "missing $HOME/.agent-kit/agents/$1.env (that agent's model server and settings)"; exit 1; }
   [ ! -e "$(wt "$1")" ] || { echo "$(wt "$1") already exists"; exit 1; }
 }
-new_worktree() {   # $1 id, $2 the command, for the header: the agent's checkout on branch agent/<id> with its team.env
+new_worktree() {
   W=$(wt "$1")
   git -C "$P" worktree add -q -b "agent/$1" "$W" main
   mkdir -p "$W/.agent"
@@ -37,7 +25,7 @@ init)
   [ -d "$P" ] || { echo "No folder $P: create it with a GOAL.md (what you want built)."; exit 1; }
   [ -f "$P/.agent/team-main" ] && { echo "$P is already a team project (agent-team status $name)."; exit 1; }
   for id in "$@"; do check_id "$id"; done
-  if [ ! -e "$P/.git" ]; then   # the usual GOAL.md set-up, on branch main, with the team planning criteria
+  if [ ! -e "$P/.git" ]; then
     [ -f "$P/GOAL.md" ] || { echo "Put a GOAL.md in $P first."; exit 1; }
     INIT_BRANCH=main TEAM_PLAN=1 AGENT_LOOP_INIT_ONLY=1 agent-loop "$P" > /dev/null
   else
@@ -45,7 +33,6 @@ init)
     [ -z "$(git -C "$P" status --porcelain)" ] || { echo "$P has uncommitted changes: commit them first."; exit 1; }
   fi
   cd "$P"
-  # Generated files are rebuilt in each checkout: on a merge keep this side's copy. Journals: keep both sides' entries.
   cat >> .gitattributes <<'EOF'
 # team mode (agent-team): generated per checkout, or appended by every agent
 PROGRESS.md merge=ours
@@ -61,10 +48,7 @@ EOF
   first=1
   for id in "$@"; do
     new_worktree "$id" "agent-team init"
-    # The human's tasks are the ones present now (000, and later the goal check 999): register them in every checkout
-    # before any agent starts, so tasks that arrive through merges stay the agents'.
     (cd "$W" && task-audit init > /dev/null)
-    # GOAL.md edits re-plan in the first agent only (it alone keeps the last planned GOAL.md)
     [ $first = 1 ] && [ -f .agent/goal.last ] && cp .agent/goal.last "$W/.agent/"; first=0
     echo "$W" > "$TEAM/agents/$id"
   done
@@ -77,8 +61,6 @@ add)
   check_id "$id"; [ ! -e "$TEAM/agents/$id" ] || { echo "agent $id is already in $name"; exit 1; }
   others=$(ids); [ -n "$others" ] || { echo "$name has no agents to learn task ownership from"; exit 1; }
   new_worktree "$id" "agent-team add"
-  # Who owns each task, from the other agents' registries (a task any of them holds as the human's stays the human's).
-  # A plain `task-audit init` here would register every task in main as the human's, the agents' own tasks too.
   python3 - "$W/.agent/tasks.json" $(for o in $others; do echo "$(wt "$o")/.agent/tasks.json"; done) <<'PY'
 import json, os, sys
 reg = {}
@@ -96,17 +78,13 @@ PY
 start)
   [ -f "$P/.agent/team-main" ] || { echo "$P is not a team project (agent-team init $name)"; exit 1; }
   rm -f "$TEAM/STOP"
-  for id in $(ids); do touch "$TEAM/loops/$id.beat"; done   # each agent's claims stay its own while the loops start
+  for id in $(ids); do touch "$TEAM/loops/$id.beat"; done
   for id in $(ids); do echo "agent $id:"; agent-start "$(wt "$id")" | sed 's/^/  /'; done
   ;;
-stop)   # a deliberate stop: fresh heartbeats keep each agent's claims its own (stale only after TEAM_STALE_MIN)
+stop)
   for id in $(ids); do touch "$TEAM/loops/$id.beat"; echo "agent $id: $(agent-stop "$(wt "$id")" ${3:-})"; done
   ;;
-restart)   # after a harness change: every running agent finishes its current session, then starts again (new driver
-           # code). An agent that was stopped stays stopped: it may have been stopped on purpose. One a restart stopped
-           # (.agent/restarting, until it starts again) counts as running: ancient-works 2026-10-11, two deploys two
-           # minutes apart; the first restart stopped agent a, the second found it stopped and left it so, and the first
-           # still waited for c: a sat idle 33 minutes.
+restart)
   run=""; for id in $(ids); do { ! flock -n "$(wt "$id")/.agent/loop.lock" true || [ -f "$(wt "$id")/.agent/restarting" ]; } && run="$run $id"; done
   [ -n "$run" ] || { echo "no agent is running: agent-team start $name starts them all"; exit 1; }
   for id in $(ids); do case " $run " in *" $id "*) ;; *) echo "agent $id: stopped, left stopped (agent-team start $name starts every agent)";; esac; done
@@ -117,7 +95,7 @@ restart)   # after a harness change: every running agent finishes its current se
     [ "$n" -eq 0 ] && break; sleep 20
   done
   rm -f "$TEAM/STOP"
-  for id in $run; do touch "$TEAM/loops/$id.beat"; done   # each agent's claims stay its own while the loops start
+  for id in $run; do touch "$TEAM/loops/$id.beat"; done
   for id in $run; do echo "agent $id:"; agent-start "$(wt "$id")" | sed 's/^/  /'; rm -f "$(wt "$id")/.agent/restarting"; done
   ;;
 status)

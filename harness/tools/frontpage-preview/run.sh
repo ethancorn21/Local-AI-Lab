@@ -1,10 +1,4 @@
 #!/bin/bash
-# frontpage live preview (agent account): follows `main` of the team project and serves it on 127.0.0.1:8420.
-# Within a minute of every merge: export main, reuse or build a pinned .venv (--require-hashes), restart the app.
-# One data dir for every build (database + model files). A fetch runs right after a restart only when the newest
-# item is over an hour old, so frequent merges do not hammer the sources. Never runs in the main checkout (the
-# agents fast-forward it; files written there would block their merges).
-# Stop: kill the pid in ~/frontpage-preview/run.pid (it stops the app too).
 set -u
 R=$HOME/frontpage-preview; M=$HOME/projects/frontpage; PORT=8420
 mkdir -p "$R/data" "$R/builds"; echo $$ > "$R/run.pid"
@@ -28,7 +22,7 @@ while true; do
     (cd "$B" && exec "$V/bin/python" -m frontpage --config config.yaml >> "$R/server.log" 2>&1) & srv=$!
     cur=$head; log "serving $head ($(git -C "$M" log -1 --format=%s main | cut -c1-90))"
     (cd "$B" && "$V/bin/python" "$R/cycle.py" >> "$R/preview.log" 2>&1) &
-    ls -1dt "$R"/builds/* | tail -n +4 | xargs -r rm -rf   # keep the newest 3 builds
+    ls -1dt "$R"/builds/* | tail -n +4 | xargs -r rm -rf
   fi
   sleep 60
 done

@@ -1,16 +1,11 @@
 #!/usr/bin/env bash
-# harness/deploy-driver [team ...]: install this checkout's driver and Pi extensions on the harness VM, from the Mac,
-# then restart the named teams' loops (each agent after its current session; a session loads the extensions as it starts). Files are written new and renamed into place, so running
-# loops keep reading the old ones (bash reads a script as it runs); the old files go to ~/.agent-kit/backups first.
-#   EXPECT=<commit>  refuse unless the VM runs that commit's agent-loop and agent-team-lib (nothing else deployed meanwhile)
-# Host: VM (default harnessvm), agent user AGENT_USER (agent).
 set -euo pipefail
 VM=${VM:-harnessvm} GU=${AGENT_USER:-agent}
 D=$(cd "$(dirname "$0")/driver" && pwd)
 FILES="agent-loop agent-team agent-team-lib team-takeover team-carve plan-schedule timing-watch user-tests task-audit decisions-archive"
-TD=$(cd "$(dirname "$0")/tools" && pwd) TOOLS="sprint-progress agent-start lab ring-doorbell"   # operator tools that read task files; the lead's commands; the doorbell
+TD=$(cd "$(dirname "$0")/tools" && pwd) TOOLS="sprint-progress agent-start lab ring-doorbell"
 B=/home/$GU/bin
-PL=/home/$GU/.agent-kit/pylib PYLIB="agent_testlock.py"   # pytest plugins agent-team-lib loads
+PL=/home/$GU/.agent-kit/pylib PYLIB="agent_testlock.py"
 X=$(cd "$(dirname "$0")/pi-extensions" && pwd); XB=/home/$GU/.pi/agent/extensions
 EXTS=$(cd "$X" && ls *.ts | tr '\n' ' ')
 h() { sha256sum | cut -c1-12; }
@@ -30,10 +25,10 @@ done
 for f in $TOOLS; do
   ssh "$VM" "sudo -u $GU tee $B/$f.new >/dev/null && sudo -u $GU chmod 0755 $B/$f.new && sudo -u $GU mv $B/$f.new $B/$f" < "$TD/$f"
 done
-for f in $EXTS; do   # (the .new name does not end in .ts: Pi never loads a half-written file)
+for f in $EXTS; do
   ssh "$VM" "sudo -u $GU tee $XB/$f.new >/dev/null && sudo -u $GU chmod 0644 $XB/$f.new && sudo -u $GU mv $XB/$f.new $XB/$f" < "$X/$f"
 done
-for f in $PYLIB; do   # (a running pytest has the old one loaded already; the rename keeps half-written files out)
+for f in $PYLIB; do
   ssh "$VM" "sudo -u $GU mkdir -p $PL && sudo -u $GU tee $PL/$f.new >/dev/null && sudo -u $GU mv $PL/$f.new $PL/$f" < "$D/pylib/$f"
 done
 for f in $FILES; do

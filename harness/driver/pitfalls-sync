@@ -149,12 +149,11 @@ def main():
     keep = [e for e in des if not STICKY.search(e[0])]
     known = known_entries(pit_old) if sticky else {}
     body = lambda e: "\n".join(e[1:]).strip("\n")
-    # already there, or there before (merged or deleted by an agent): only leaves DECISIONS.md
     dropped = [e for e in sticky if e[0][3:].rstrip() in known and known[e[0][3:].rstrip()] in (None, body(e))]
     moving = [e for e in sticky if e not in dropped]
 
     names = [name for name, _ in sections(lines)]
-    for name in FIXED:   # a missing fixed section comes back, before Unsorted
+    for name in FIXED:
         if name not in names:
             at = dict(sections(lines)).get(UNSORTED, len(lines))
             lines[at:at] = ["", f"## {name}", ""]
@@ -166,7 +165,7 @@ def main():
         for e in moving:
             body = "\n".join(e[1:]).strip("\n")
             moved += ["", "#### " + e[0][3:].rstrip()] + ([body] if body else [])
-        at = len(lines)   # the end of Unsorted: the next section after it, or the end of the file
+        at = len(lines)
         secs = sections(lines)
         idx = [i for i, (name, _) in enumerate(secs) if name == UNSORTED][0]
         if idx + 1 < len(secs):
@@ -198,6 +197,6 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except Exception as exc:  # never half-write; the driver logs and carries on
+    except Exception as exc:
         print(f"pitfalls-sync: {exc}", file=sys.stderr)
         sys.exit(1)

@@ -18,11 +18,11 @@ the file; that is where this map comes from. The text above the marker line is h
 EXTS = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".sh", ".html", ".css")
 SKIP = re.compile(r"^(tasks|codemap|\.agent|node_modules)/|(^|/)\.")
 MAX_EXPORTS = 10
-RANGE_MIN_LINES = 150  # files at least this long get line ranges for their exported functions and classes
+RANGE_MIN_LINES = 150
 TOP_DECL = re.compile(r"^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\*?|class|const|let|var)\s", re.M)
 PY_TOP = re.compile(r"^(?:async\s+)?(?:def|class)\s|^[A-Za-z_]\w*\s*=", re.M)
 
-JS_EXPORT = [  # (rank, pattern): functions and classes are listed before constants
+JS_EXPORT = [
     (0, re.compile(r"^export\s+(?:default\s+)?(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)", re.M)),
     (0, re.compile(r"^export\s+(?:default\s+)?class\s+([A-Za-z_$][\w$]*)", re.M)),
     (1, re.compile(r"^export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)", re.M)),
@@ -98,8 +98,6 @@ def exports(text, path):
         if pos is None:
             out.append((n, None, None))
             continue
-        # a function's range ends where the next top-level declaration begins (trailing blank and comment lines,
-        # e.g. the next section's divider or doc comment, dropped)
         nxt = next((t for t in tops if t > pos), len(text))
         end = line(nxt) - 1 if nxt < len(text) else text.count("\n") + 1
         lines = text.split("\n")

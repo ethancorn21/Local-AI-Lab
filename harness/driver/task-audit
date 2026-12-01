@@ -84,7 +84,7 @@ def missing(reg, tid, f):
 
 
 STATUSES = ("open", "in-progress", "split", "done", "blocked", "dropped")
-DEP_LINE = re.compile(r"^Depends on:[ \t]*(.*)$", re.I)      # agent-team-lib deps_of reads the first such line
+DEP_LINE = re.compile(r"^Depends on:[ \t]*(.*)$", re.I)
 DEP_HEAD = re.compile(r"^#+\s*Depends on\b", re.I)
 TASK_NO = re.compile(r"\b[0-9]+[a-z]*\b")
 
@@ -93,7 +93,7 @@ def format_problems(f, team):
     lines = open(f, encoding="utf-8", errors="replace").read().splitlines()
     first = lines[0] if lines else ""
     out = []
-    m = re.match(r"\s*Status:\s*([A-Za-z-]+)", first, re.I)   # the first word (agent-loop status_of)
+    m = re.match(r"\s*Status:\s*([A-Za-z-]+)", first, re.I)
     status = m.group(1).lower() if m else ""
     if status not in STATUSES:
         out.append(f"line 1 is `{first[:60]}`: the first line must be `Status: <word>`, the word one of {', '.join(STATUSES)}")
@@ -115,7 +115,7 @@ def format_problems(f, team):
                        "(`Depends on: 229, 231`) or `Depends on: none`")
     mt = TASK_FILE.match(os.path.basename(f))
     tid = mt.group(1) if mt else ""
-    top = re.fullmatch(r"\d{3}", tid) and tid not in ("000", "998", "999")   # subtasks share their parent's claim
+    top = re.fullmatch(r"\d{3}", tid) and tid not in ("000", "998", "999")
     if team and top and status in ("open", "in-progress", "blocked") \
             and not any(re.match(r"^Touches:", l, re.I) for l in lines):
         out.append("no `Touches:` line, so the driver cannot keep the other agents off this task's files: "

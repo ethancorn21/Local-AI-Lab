@@ -1,18 +1,4 @@
 #!/usr/bin/env node
-// game-shot: load a browser game headlessly, play a scripted input sequence, save screenshots, report console errors.
-//
-//   game-shot [--dir .] [--size 1280x720] [--actions '<json array>'] [--out .agent/shots/shot.png]
-//
-// Serves --dir over http on a random local port (no separate server needed) and opens index.html.
-// Actions run in order; screenshots are taken wherever {"shot": "name.png"} appears, plus --out at the end.
-//   {"wait": 500}                      wait ms
-//   {"key": "KeyW", "hold": 800}       hold a key (KeyboardEvent.code) for ms
-//   {"press": "KeyI"}                  tap a key
-//   {"click": [640, 360]}              left click at canvas/page pixel
-//   {"move": [900, 200]}               move the mouse (aiming)
-//   {"shot": "after-move.png"}         screenshot now (saved next to --out)
-//   {"eval": "window.__game?.state.player.hp"}   evaluate JS in the page and print the result
-// Then view the PNG with your read tool.
 import { createServer } from "node:http";
 import { readFile, mkdir } from "node:fs/promises";
 import { extname, join, resolve, dirname } from "node:path";

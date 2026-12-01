@@ -1,18 +1,3 @@
-/**
- * human-messages: what the human types in agent-watch reaches the running agent.
- *  - agent-watch writes each message to .agent/inbox/<ms>.md. Once a second this extension delivers new ones as
- *    steering messages: Pi hands them to the model after its current turn (the response being generated and its tool
- *    calls finish first, which can take minutes at the 16k thinking cap), then moves them to .agent/inbox/delivered/.
- *  - <ms>.now.md asks to stop now. A headless Pi cannot take a message after an abort (measured: sendUserMessage
- *    throws once the run is aborted), so the session is aborted and every waiting message is left in the inbox for the
- *    driver, which opens the next session's prompt with them.
- *  - A stop request only stops the session it was sent to: one older than this session (left by an older driver that
- *    does not put messages into the prompt) is delivered as a normal message, or every new session would abort.
- *  - Messages are only delivered while a run is active; anything that arrives between runs waits for the driver.
- *  - A message whose first line starts with "[driver]" comes from the loop's driver, not the human (team mode: another
- *    agent carved part of this task, 2026-10-07): that line is dropped and it is delivered as the driver's.
- * Markers "[human] ..." go to PI_LOOP_MARKERS (or stderr) for the loop ledger.
- */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync } from "node:fs";

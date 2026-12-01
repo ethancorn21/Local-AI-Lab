@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# newproj <name> : create ~/projects/<name> with the agent memory scaffolding and a git repo.
 set -euo pipefail
 [ $# -eq 1 ] || { echo "usage: newproj <name>" >&2; exit 1; }
 P="$HOME/projects/$1"
