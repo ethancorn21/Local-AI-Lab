@@ -189,6 +189,7 @@ The full day-by-day record: [history/changelog-detailed.md](history/changelog-de
 
 | Date | Change |
 |---|---|
+| 2026-12-01 | Doorbell gets a second key: `garden@dev` (svc on dev, `from="10.0.20.20"`, forced command) so the writing site's publisher on dev can ping the phone when a publish fails or stalls (`info`, plain, project `garden`). |
 | 2026-12-01 | The box as extra compute ([gpu-jobs.md](gpu-jobs.md)): `lc run -- <command>` runs any command from dev on a free card (a line, a time limit, the 3090s first); the model service keeps nothing loaded when idle and gives its cards to a waiting job; the heat guard stops jobs on a hot card. |
 | 09-24 | Project start: the Windows box repurposed for a local coding agent. |
 | 09-25 | Headless Ubuntu, llama.cpp serving the model, the harness VM and its tunnel; Pi chosen; the first autonomous loop. |
