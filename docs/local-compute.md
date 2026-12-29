@@ -4,8 +4,8 @@ Status (2026-10-24): running on the AI box in place of the production model serv
 calls it through MCP, GrokBot and scripts through HTTP. The setups and their settings come from the
 [serving bench](serving-bench.md).
 
-**Since 2026-12-01 the cards are compute first** ([gpu-jobs.md](gpu-jobs.md)): `lc run -- <command>` runs any
-command on a free card, no setup stays loaded when idle (`LC_IDLE_SETUP=`, `LC_IDLE_UNLOAD=600`), and an idle setup
+**Since 2026-12-01 the cards are compute first** ([gpu-jobs.md](gpu-jobs.md)): `lc run --minutes N -- <command>` runs any
+command on a free card for that long, no setup stays loaded when idle (`LC_IDLE_SETUP=`, `LC_IDLE_UNLOAD=600`), and an idle setup
 leaves when a GPU job waits for the 3090s. What follows describes the models, which now load on the first request.
 
 ## What it is
@@ -31,8 +31,9 @@ runs each job there. A caller never starts or stops a model server; it names a s
 | big | Qwen3.8-Flash-Next IQ3_S on Strata, split by hand at layer 27 | 262k | one long read: a whole codebase or log in one prompt | 118-121 tok/s for one request; reads 175k tokens in 46 s (main: 188 s); holds up best at 191k |
 | uncensored | huihui-ai's abliterated Qwen3.8-27B (refusal direction removed), ababaka's W4A16 AutoRound build already through HyperQwen's prepare; main's arm otherwise | 262k | the owner's research chats through the webchat (`server/webchat/`: Open WebUI, web search through a private SearXNG); its token's chats are high, and the setup lingers `LC_LINGER` (300 s) after the last answer, then main comes back | not measured; first live switch from a busy main 206 s |
 | image | Qwen-Image-2.1 on ComfyUI, the RTX 5060 Ti alone: int8 transformer (7.3 GB), Qwen3-VL-8B int8 encoder (9.4 GB), VAE | - | pictures: mockups, sketches, diagrams, examples (Claude writes the prompt) | not yet measured on the card |
+| qwen4 | Qwen4-35B-A3B, syvai's 4-bit HyperQwen build (`ghcr.io/syv-ai/hyperqwen-qwen4`, `MODE=agent`, `MML=163840`, `LOOKUP=0`, `LOW_RAM=1`), the RTX 3090 alone | 160k, one request at a time. Why (2026-12-13, the owner: "can we increase context"): `LOOKUP=0` frees the spec-lookup pages so the card's cache holds 175k; it costs only the fast path for answers that copy the prompt. Checked live: a 149,673-token prompt answered after 31 s with its planted code; the prefix cache held repeats at 29k and 88k but not at 150k | coding harnesses (Qwen Code's Web Shell on dev) and the webchat; lingers `LC_LINGER` after the last answer. Why one card (2026-12-13): it fits one 24 GB card, and the owner's chats waited 2.4 h behind a Blender job on the 3090 Ti while the 3090 sat free, so it loads beside a job on the Ti and a job takes the Ti while it runs | 202 tok/s prose, 373 code; cold load 41-61 s |
 
-Only one setup runs at a time: each takes both 3090s. A failed start holds the service with the cards empty until `lc resume` (2026-11-06: the first `uncensored` build failed HyperQwen's verify and Vivarium waited 2 minutes, until lcd was restarted): check a new model with `verify.sh --no-server` in a container without GPUs first; its only failure must be "torch cannot see a CUDA GPU". A switch costs 1.5-2 minutes (measured live
+Only one setup runs at a time: each takes both 3090s, except `qwen4`, which takes the 3090 alone. `lc warm <setup> --minutes N` (at most 240) keeps a setup loaded between requests; it replaced `LC_PIN`, which had no end and held the 3090 from 12-13 to 12-24. A failed start holds the service with the cards empty until `lc resume`, except a start without card memory, which is tried 3 more times first (2026-11-06: the first `uncensored` build failed HyperQwen's verify and Vivarium waited 2 minutes, until lcd was restarted): check a new model with `verify.sh --no-server` in a container without GPUs first; its only failure must be "torch cannot see a CUDA GPU". A switch costs 1.5-2 minutes (measured live
 on 10-24: to main 84-85 s, to big 104 s, to swarm 113 s). The RTX 5060 Ti is not part of that: the bench measured a
 4B swarm on it beside main at no cost to main, but at the 4B's quality, so no text setup uses it.
 
@@ -192,7 +193,9 @@ Idle on swarm or big for 15 minutes (`LC_IDLE_RETURN`), the service goes back to
 
 **Held.** If the loaded server stops without the service stopping it (the thermal guard stops the 3090s' servers at
 88 C, or a crash), the service holds: chats get 503, jobs wait, the owner's phone is told, and nothing loads until
-`lc resume`. Restarting after a heat stop is a human decision, as it always was.
+`lc resume`. Restarting after a heat stop is a human decision, as it always was. A setup that starts but never answers is
+stopped before the hold, so GPU jobs go on. Why: on 2026-12-28 the hung `main` container stayed up for 16 hours and
+four waiting jobs took it for a loaded model.
 
 **The bench comes first.** While a `bench-*` container (the serving bench's) or the old production servers run, the
 service loads nothing and waits. To run a bench: `lc pause --stop`, bench, then `lc resume`.

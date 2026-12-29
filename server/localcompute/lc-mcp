@@ -14,8 +14,10 @@ import lc_client as lc   # noqa: E402
 INSTRUCTIONS = (
     "The owner's AI box at home is extra compute for any project: three graphics cards (two 24 GB, one 16 GB). This "
     "machine has no GPU and 8 CPU threads, so run GPU work there, not here: in Bash, from the project folder, "
-    "`lc run --gb 12 -- <command>` copies the folder to the box, waits in line for a free card and runs the command; "
-    "`lc cards` shows the cards; `lc run -h` has the rest (call lc bare: no pipe, no cd before it). "
+    "`lc run --minutes 30 --gb 12 -- <command>` copies the folder to the box, rents the next free card for that long (a "
+    "guess is fine) and runs the command; `lc cards` shows the cards; `lc run -h` has the rest (call lc bare: no pipe, no "
+    "cd before it). A taken card is no reason to skip or put off work: the job waits in line and starts by itself, and "
+    "every rental ends. Never start GPU work over ssh or pick a card yourself: ssh sessions cannot open the 3090s. "
     "The tools below are the box's local models, loaded on the first request (2-4 min when cold), private and "
     "weaker than you. Use them when work can be handed off: a well-specified change with tests (implement), a wide read of a "
     "codebase for bugs or for something specific (swarm), or reading large files you would rather not spend your "
@@ -130,6 +132,12 @@ TOOLS = [
     {"name": "status", "description": ("What the AI box has loaded, what runs and waits (each job's place in line and "
                                        "expected start), and your recent jobs."),
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "warm", "description": (
+        "Keep one model loaded between your requests for a stated time, when you will ask it many things with pauses. "
+        "Not needed otherwise: a model loads by itself on the first request (about 2 min). minutes: 1 to 240, a guess is "
+        "fine; 0 ends it. While a GPU job waits it still leaves after 30 min without a request."),
+     "inputSchema": {"type": "object", "properties": {"setup": {"type": "string", "enum": ["main", "swarm", "big", "qwen4"]},
+                                                       "minutes": {"type": "integer"}}, "required": ["setup", "minutes"]}},
     {"name": "cancel", "description": "Cancel one of your local-compute jobs.",
      "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
 ]
@@ -193,6 +201,8 @@ def call(name, a):
         mine = c.call("GET", "/jobs")["jobs"][:10]
         return json.dumps({**st, "your_recent_jobs": [{k: x[k] for k in ("id", "kind", "state", "summary", "progress")}
                                                       for x in mine]}, indent=1)
+    if name == "warm":
+        return json.dumps(c.call("POST", "/warm", {"setup": a["setup"], "minutes": a["minutes"]}))
     if name == "cancel":
         return lc.describe(c.call("POST", f"/jobs/{a['id']}/cancel"))
     raise ValueError(f"no tool {name}")

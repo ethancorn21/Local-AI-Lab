@@ -1,29 +1,42 @@
 #!/usr/bin/env python3
-import argparse, contextlib, fcntl, json, os, pwd, secrets, shutil, signal, subprocess, sys, time
+import argparse, contextlib, fcntl, glob, json, os, pwd, secrets, shlex, shutil, signal, subprocess, sys, time
 
 ROOT = os.environ.get("GPU_ROOT", "/opt/llm/gpu")
-SMI = os.environ.get("GPU_SMI", "nvidia-smi")
+SMI_ANY_SESSION = "/usr/local/lib/session-bin/nvidia-smi"
+SMI = os.environ.get("GPU_SMI") or (SMI_ANY_SESSION if os.path.exists(SMI_ANY_SESSION) else "nvidia-smi")
 DOCKER = os.environ.get("GPU_DOCKER", "")
+PROC = os.environ.get("GPU_PROC", "/proc/driver/nvidia/gpus")
 ORDER = ["RTX 3090 Ti", "RTX 3090", "RTX 5060 Ti"]
 MODEL_CARDS = ("RTX 3090 Ti", "RTX 3090")
+SETUP_CARDS = {"qwen4": ("RTX 3090",)}
 NOT_MODELS = ("lc-image",)
 FREE_MIB = 300
 WARN_S = 300
-MAX_MINUTES = 2880
+MAX_MINUTES = 480
+IDLE_RELEASE_S = float(os.environ.get("GPU_IDLE_RELEASE_S", "900"))
+IDLE_CHECK_S = float(os.environ.get("GPU_IDLE_CHECK_S", "15"))
+IDLE_UTIL = 2
+MODEL_NOTE_FRESH_S = 180
+SHARED_NODES = ("/dev/nvidiactl", "/dev/nvidia-uvm", "/dev/nvidia-uvm-tools", "/dev/nvidia-modeset")
 KEEP_DAYS = 14
 REST_AFTER_HEAT_S = 1800
 ACTIVE = ("waiting", "running")
 EXIT_STILL_GOING, EXIT_OUT_OF_TIME = 75, 124
-USAGE = """gpu: run a command on one of the AI box's graphics cards (docs/local-compute.md, GPU jobs).
+USAGE = """gpu: rent one of the AI box's graphics cards for a stated time and run a command on it (docs/gpu-jobs.md).
 
   gpu submit                 a job from JSON on stdin: {"cmd", "dir", "name", "gb", "cards", "minutes", "mem"}
+  gpu rent --minutes N [--gb 8] [--cards 1] [--mem 12] [--name X] -- <command>
+                             the same from a program on the box: waits for a card, runs the command here in the
+                             foreground with its output, and ends the rental when this process is stopped;
+                             --beside X: on the card of the running rental named X, if there is one
   gpu cards [--json]         every card and who holds it, then the jobs running and waiting
   gpu wait <id> [--secs N] [--tail N]    wait for a job's end (at most N s), then its state and the end of its log
   gpu log <id> [--tail N]    the end of a job's log
   gpu extend <id> <minutes>  give a job more time before its limit stops it
   gpu stop <id>              stop a job and free its card
   gpu jobs                   the latest jobs
-  gpu busy | gpu wanted      for the model service: a job holds a 3090 | a job waits for the cards the model holds
+  gpu busy [setup] | gpu wanted   for the model service: a job holds a card the setup uses (both 3090s;
+                             qwen4: the 3090) | a job waits for the cards the loaded model holds
   gpu stop-card <uuid>       for the heat guard: stop the jobs on one card
 """
 
@@ -49,16 +62,70 @@ def text_of(cmd, timeout=30):
     return r.stdout if r.returncode == 0 else None
 
 
+def read_apps():
+    listing = text_of([SMI, "--query-compute-apps=gpu_uuid,pid,process_name,used_memory", "--format=csv,noheader,nounits"])
+    rows = [[x.strip() for x in line.split(",")] for line in (listing or "").splitlines()]
+    return [{"uuid": f[0], "pid": int(f[1]), "name": f[2], "used": f[3]} for f in rows if len(f) == 4 and f[1].isdigit()]
+
+
+def busiest(uuids):
+    listing = text_of([SMI, "--query-gpu=uuid,utilization.gpu", "--format=csv,noheader,nounits"])
+    rows = [[x.strip() for x in line.split(",")] for line in (listing or "").splitlines()]
+    seen = [float(f[1]) for f in rows if len(f) == 2 and f[0] in uuids and f[1].replace(".", "", 1).isdigit()]
+    return max(seen) if seen else None
+
+
+def card_nodes():
+    nodes = {}
+    for path in glob.glob(os.path.join(PROC, "*", "information")):
+        with open(path) as f:
+            facts = {k.strip(): v.strip() for k, _, v in (line.partition(":") for line in f)}
+        bus = os.path.basename(os.path.dirname(path))
+        links = [f"/dev/dri/by-path/pci-{bus}-{kind}" for kind in ("card", "render")]
+        nodes[facts["GPU UUID"]] = [f"/dev/nvidia{facts['Device Minor']}",
+                                    *(os.path.realpath(link) for link in links if os.path.exists(link))]
+    return nodes
+
+
+def other_device_groups():
+    kind, groups = None, []
+    with open("/proc/devices") as f:
+        for line in f:
+            words = line.split()
+            if line.startswith(("Character", "Block")):
+                kind = "char" if line.startswith("Character") else "block"
+            elif len(words) == 2 and not words[1].startswith(("/dev/", "nvidia")) and words[1] != "drm":
+                groups.append(f"{kind}-{words[1]}")
+    return sorted(set(groups))
+
+
+def fence_rules(uuids):
+    nodes = card_nodes()
+    missing = [u for u in uuids if u not in nodes]
+    if missing:
+        raise RuntimeError(f"no device files known for {', '.join(missing)}")
+    allowed = [*SHARED_NODES, *(n for u in uuids for n in nodes[u]), *other_device_groups()]
+    return ["DevicePolicy=closed", "DeviceAllow=", *(f"DeviceAllow={a} rwm" for a in allowed)]
+
+
+def fence(unit_name, uuids):
+    r = subprocess.run([*as_root(), "systemctl", "set-property", "--runtime", unit_name, *fence_rules(uuids)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"systemctl set-property {unit_name}: {(r.stderr or r.stdout).strip()[-300:]}")
+
+
+def as_root():
+    return [] if os.geteuid() == 0 else ["sudo", "-n"]
+
+
 def read_cards():
     listing = text_of([SMI, "--query-gpu=index,uuid,name,memory.total,memory.used", "--format=csv,noheader,nounits"])
     if listing is None:
         raise SystemExit("gpu: nvidia-smi did not answer")
     apps = {}
-    for line in (text_of([SMI, "--query-compute-apps=gpu_uuid,process_name,used_memory",
-                          "--format=csv,noheader,nounits"]) or "").splitlines():
-        f = [x.strip() for x in line.split(",")]
-        if len(f) == 3:
-            apps.setdefault(f[0], []).append(f"{os.path.basename(f[1])} {f[2]} MiB")
+    for app in read_apps():
+        apps.setdefault(app["uuid"], []).append(f"{os.path.basename(app['name'])} {app['used']} MiB")
     cards = []
     for line in listing.splitlines():
         f = [x.strip() for x in line.split(",")]
@@ -88,6 +155,17 @@ def job_dir(jid):
     return os.path.join(ROOT, "jobs", jid)
 
 
+def env_path(jid):
+    return os.path.join(job_dir(jid), "env.json")
+
+
+def caller_env(jid):
+    with contextlib.suppress(OSError, ValueError):
+        with open(env_path(jid)) as f:
+            return json.load(f)
+    return {}
+
+
 def log_path(jid):
     return os.path.join(job_dir(jid), "log")
 
@@ -106,9 +184,10 @@ def load(jid):
 
 def save(job):
     path = os.path.join(job_dir(job["id"]), "job.json")
-    with open(path + ".new", "w") as f:
+    fresh = f"{path}.{os.getpid()}.{secrets.token_hex(3)}"
+    with open(fresh, "w") as f:
         json.dump(job, f, indent=1)
-    os.replace(path + ".new", path)
+    os.replace(fresh, path)
 
 
 def unit_alive(jid):
@@ -141,12 +220,21 @@ def need(jid):
     return settle(job)
 
 
+def model_note():
+    path = os.path.join(ROOT, "model.json")
+    with contextlib.suppress(OSError, ValueError):
+        if now() - os.path.getmtime(path) < MODEL_NOTE_FRESH_S:
+            with open(path) as f:
+                return json.load(f)
+    return {}
+
+
 def survey():
     cards, jobs, model = read_cards(), [j for j in all_jobs() if j["state"] in ACTIVE], loaded_model()
     held = {u: j for j in jobs if j["state"] == "running" for u in j["uuids"]}
     for c in cards:
         c["job"] = held.get(c["uuid"], {}).get("id")
-        c["model"] = model if model and c["name"] in MODEL_CARDS and not c["job"] else None
+        c["model"] = model if model and c["name"] in SETUP_CARDS.get(model, MODEL_CARDS) and not c["job"] else None
         c["other"] = not c["job"] and not c["model"] and c["used"] >= FREE_MIB
         c["rests_until"] = rests_until(c["uuid"])
     return cards, jobs
@@ -175,8 +263,31 @@ def pick(job, cards, jobs, model_gives_way=False):
     return free[:job["cards"]] if len(free) >= job["cards"] else None
 
 
+def shared_cards(job, cards, jobs):
+    host = next((j for j in jobs if j["state"] == "running" and j["name"] == job.get("beside")), None)
+    return [c for c in cards if c["uuid"] in host["uuids"]] if host else None
+
+
 def waits_on_model(job, cards, jobs):
     return not pick(job, cards, jobs) and bool(pick(job, cards, jobs, model_gives_way=True))
+
+
+def model_text(model, model_state):
+    if model_state.get("setup") != model:
+        return f"model {model} is loading"
+    if (model_state.get("warm_until") or 0) > now():
+        return f"rented: model {model} kept warm until {clock(model_state['warm_until'])}"
+    if not model_state.get("busy"):
+        return f"FREE for a job (model {model} is loaded but idle; a waiting job gets the card within 5 min)"
+    return f"model {model} is answering; a waiting job gets the card within about 5 min"
+
+
+def recent_evictions(count=3):
+    with contextlib.suppress(OSError):
+        with open(os.path.join(ROOT, "guard.log")) as f:
+            rows = [line.rstrip("\n").split(" ", 1) for line in f.readlines()[-count:]]
+        return [f"{time.strftime('%H:%M', time.localtime(int(t)))} {text}" for t, text in rows if now() - int(t) < 86400]
+    return []
 
 
 def holder_text(card, jobs):
@@ -184,12 +295,12 @@ def holder_text(card, jobs):
         j = next(j for j in jobs if j["id"] == card["job"])
         return f"job {j['id']} ({j['name']}) until {clock(j['ends'])}"
     if card["model"]:
-        return f"model {card['model']} (leaves when idle and a job waits)"
+        return model_text(card["model"], model_note())
     if card["rests_until"]:
         return f"resting after a heat stop until {clock(card['rests_until'])}"
     if card["other"]:
         return "busy outside the queue: " + (", ".join(card["apps"]) or f"{card['used']} MiB in use")
-    return "free"
+    return "FREE"
 
 
 def tail(jid, lines):
@@ -247,17 +358,17 @@ def prune():
             shutil.rmtree(os.path.join(root, jid), ignore_errors=True)
 
 
-def submit():
-    spec = json.load(sys.stdin)
+def submit(spec):
     cmd, folder = str(spec.get("cmd") or "").strip(), str(spec.get("dir") or "")
     gb, count = float(spec.get("gb") or 8), int(spec.get("cards") or 1)
-    minutes, mem = float(spec.get("minutes") or 60), float(spec.get("mem") or 12)
+    minutes, mem = float(spec.get("minutes") or 0), float(spec.get("mem") or 12)
     if not cmd:
         raise SystemExit("gpu: no command")
     if not os.path.isdir(folder):
         raise SystemExit(f"gpu: no folder {folder} on the box")
     if not 0 < minutes <= MAX_MINUTES:
-        raise SystemExit(f"gpu: minutes must be between 0 and {MAX_MINUTES}")
+        raise SystemExit(f"gpu: a card is rented for a stated time: --minutes N, at most {MAX_MINUTES}. A guess is fine: the "
+                         "card is given back as soon as the command ends, and lc extend adds time while it runs")
     cards = read_cards()
     fitting = [c for c in cards if c["total"] >= gb * 1024]
     if count < 1 or len(fitting) < count:
@@ -267,13 +378,16 @@ def submit():
     prune()
     jid = "g" + secrets.token_hex(3)
     job = {"id": jid, "name": str(spec.get("name") or os.path.basename(folder))[:40], "cmd": cmd, "dir": folder,
-           "gb": gb, "cards": count, "minutes": minutes, "mem": mem, "state": "waiting", "created": now(),
+           "gb": gb, "cards": count, "minutes": minutes, "mem": mem, "state": "waiting", "created": now(), "beside": spec.get("beside"),
            "uuids": [], "card_names": []}
     os.makedirs(job_dir(jid))
+    if spec.get("env"):
+        with open(os.open(env_path(jid), os.O_WRONLY | os.O_CREAT, 0o600), "w") as f:
+            json.dump(spec["env"], f)
     save(job)
     user = pwd.getpwuid(os.getuid()).pw_name
     passed = [f"--setenv={k}={v}" for k, v in os.environ.items() if k.startswith("GPU_")]
-    start = [*([] if os.geteuid() == 0 else ["sudo", "-n"]), "systemd-run", "--quiet", "--collect", "--unit", unit(jid),
+    start = [*as_root(), "systemd-run", "--quiet", "--collect", "--unit", unit(jid),
              "--description", f"GPU job {jid} ({job['name']})", "-p", f"User={user}", "-p", f"MemoryMax={mem:g}G",
              "-p", "MemorySwapMax=0", "-p", "TimeoutStopSec=30", *passed,
              sys.executable, os.path.abspath(__file__), "_job", jid]
@@ -282,7 +396,36 @@ def submit():
         job.update(state="failed", finished=now(), why=f"systemd-run: {(r.stderr or r.stdout).strip()[-300:]}")
         save(job)
         raise SystemExit(f"gpu: the job did not start: {job['why']}")
-    print(jid)
+    return jid
+
+
+def rent(a):
+    command = a.command[1:] if a.command[:1] == ["--"] else a.command
+    if not command:
+        raise SystemExit("gpu: no command; gpu rent --minutes N -- <command>")
+    asked = {"stop": False}
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, lambda *_: asked.update(stop=True))
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CUDA_", "GPU_", "SUDO_", "SYSTEMD_", "INVOCATION_"))}
+    jid = submit({"cmd": shlex.join(command), "dir": os.getcwd(), "name": a.name, "gb": a.gb, "cards": a.cards,
+                  "minutes": a.minutes, "mem": a.mem, "env": env, "beside": a.beside})
+    print(f"[gpu] rental {jid}: waiting for a card", flush=True)
+    shown, parent = 0, os.getppid()
+    while True:
+        job = need(jid)
+        with contextlib.suppress(FileNotFoundError):
+            with open(log_path(jid), "rb") as log:
+                log.seek(shown)
+                fresh = log.read()
+                shown += len(fresh)
+                sys.stdout.buffer.write(fresh)
+                sys.stdout.flush()
+        if job["state"] not in ACTIVE:
+            sys.exit(exit_code(job))
+        if asked["stop"] or os.getppid() != parent:
+            stop(job)
+            sys.exit(143)
+        time.sleep(0.5)
 
 
 def end_child(child):
@@ -294,6 +437,14 @@ def end_child(child):
         with contextlib.suppress(ProcessLookupError):
             os.killpg(child.pid, signal.SIGKILL)
         child.wait()
+
+
+def wanted_by(job):
+    line = [j for j in all_jobs() if j["state"] == "waiting"]
+    waiting = next((w["id"] for w in line if any(size >= w["gb"] * 1024 for size in job["card_mib"])), None)
+    setup = model_note().get("wants")
+    needs = SETUP_CARDS.get(setup, MODEL_CARDS) if setup else ()
+    return f"job {waiting}" if waiting else f"model {setup}" if any(n in needs for n in job["card_names"]) else None
 
 
 def run_job(jid):
@@ -308,21 +459,30 @@ def run_job(jid):
                     save(job)
                 return
             cards, jobs = survey()
-            got = pick(job, cards, jobs)
+            got = shared_cards(job, cards, jobs) or pick(job, cards, jobs)
             if got:
                 job.update(state="running", started=now(), ends=now() + job["minutes"] * 60,
-                           uuids=[c["uuid"] for c in got], card_names=[c["name"] for c in got])
+                           uuids=[c["uuid"] for c in got], card_names=[c["name"] for c in got],
+                           card_mib=[c["total"] for c in got])
                 save(job)
                 break
         time.sleep(3)
+    try:
+        fence(unit(jid), job["uuids"])
+    except RuntimeError as e:
+        with locked():
+            job.update(state="failed", finished=now(), why=f"the job could not be limited to its card: {e}")
+            save(job)
+        return
     term = job["ends"] - job["started"]
     with open(log_path(jid), "ab", buffering=0) as log:
         note(log, f"job {jid} on {' + '.join(job['card_names'])}, stops at {clock(job['ends'])}; "
                   f"for more time: lc extend {jid} <minutes>")
         child = subprocess.Popen(["bash", "-lc", job["cmd"]], cwd=job["dir"], stdin=subprocess.DEVNULL, stdout=log,
                                  stderr=subprocess.STDOUT, start_new_session=True,
-                                 env={**os.environ, "CUDA_VISIBLE_DEVICES": ",".join(job["uuids"]), "GPU_JOB": jid})
-        why, warned = None, None
+                                 env={**os.environ, **caller_env(jid), "CUDA_VISIBLE_DEVICES": ",".join(job["uuids"]), "GPU_JOB": jid})
+        why, idle_why, warned = None, None, None
+        used_at = checked_at = now()
         while child.poll() is None:
             time.sleep(1)
             job = load(jid)
@@ -334,9 +494,18 @@ def run_job(jid):
             elif left <= WARN_S and term > 2 * WARN_S and warned != job["ends"]:
                 warned = job["ends"]
                 note(log, f"{span(left)} left, then this job is stopped: lc extend {jid} <minutes> keeps the card")
+            elif now() - checked_at >= IDLE_CHECK_S:
+                checked_at = now()
+                load_now = busiest(job["uuids"])
+                if load_now is None or load_now > IDLE_UTIL:
+                    used_at = now()
+                elif now() - used_at >= IDLE_RELEASE_S and (claimant := wanted_by(job)):
+                    why = "released"
+                    idle_why = f"its card sat at 0% for {span(now() - used_at)} while {claimant} waited for it"
             if why:
-                note(log, "stopped on request" if why == "stopped" else
-                     f"time limit reached, stopped; next time: lc run --minutes N, or lc extend {jid} <minutes>")
+                note(log, {"stopped": "stopped on request", "released": f"card taken back: {idle_why}",
+                           "expired": f"time limit reached, stopped; next time: lc run --minutes N, or lc extend {jid} "
+                                      "<minutes>"}[why])
                 end_child(child)
         with locked():
             job = load(jid)
@@ -344,6 +513,8 @@ def run_job(jid):
                        finished=now())
             if why == "expired":
                 job["why"] = f"its {job['minutes']:g} minute limit ran out"
+            elif why == "released":
+                job["why"] = idle_why
             save(job)
 
 
@@ -357,7 +528,7 @@ def stop(job):
         if was_waiting:
             fresh["finished"] = now()
         save(fresh)
-    subprocess.run([*([] if os.geteuid() == 0 else ["sudo", "-n"]), "systemctl", "stop", unit(job["id"])],
+    subprocess.run([*as_root(), "systemctl", "stop", unit(job["id"])],
                    capture_output=True)
     return load(job["id"])
 
@@ -387,12 +558,20 @@ def show_cards(as_json):
         print(f"  {j['id']}  {j['state']:8s} {j['name']:16s} {where}  {j['cmd'][:70]}")
     if not jobs:
         print("no jobs running or waiting")
+    for text in recent_evictions():
+        print(f"  not rented, stopped: {text}")
+    print("Never skip work because a card is taken: lc run --minutes N -- <command> waits in line and starts by itself. "
+          "Every rental ends at the time shown.")
 
 
 def main():
     ap = argparse.ArgumentParser(usage=USAGE)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("submit")
+    p = sub.add_parser("rent")
+    p.add_argument("--minutes", type=float, default=0); p.add_argument("--gb", type=float, default=8)
+    p.add_argument("--cards", type=int, default=1); p.add_argument("--mem", type=float, default=12)
+    p.add_argument("--name"); p.add_argument("--beside"); p.add_argument("command", nargs=argparse.REMAINDER)
     sub.add_parser("cards").add_argument("--json", action="store_true")
     p = sub.add_parser("wait")
     p.add_argument("id"); p.add_argument("--secs", type=float, default=100); p.add_argument("--tail", type=int, default=20)
@@ -400,12 +579,14 @@ def main():
     p = sub.add_parser("extend"); p.add_argument("id"); p.add_argument("minutes", type=float)
     sub.add_parser("stop").add_argument("id")
     sub.add_parser("jobs")
-    sub.add_parser("busy"); sub.add_parser("wanted")
+    sub.add_parser("busy").add_argument("setup", nargs="?"); sub.add_parser("wanted")
     sub.add_parser("stop-card").add_argument("uuid")
     sub.add_parser("_job").add_argument("id")
     a = ap.parse_args()
     if a.cmd == "submit":
-        submit()
+        print(submit(json.load(sys.stdin)))
+    elif a.cmd == "rent":
+        rent(a)
     elif a.cmd == "_job":
         run_job(a.id)
     elif a.cmd == "cards":
@@ -429,7 +610,7 @@ def main():
             print(describe(j).splitlines()[0])
     elif a.cmd == "busy":
         cards, _ = survey()
-        sys.exit(0 if any(c["job"] and c["name"] in MODEL_CARDS for c in cards) else 1)
+        sys.exit(0 if any(c["job"] and c["name"] in SETUP_CARDS.get(a.setup, MODEL_CARDS) for c in cards) else 1)
     elif a.cmd == "wanted":
         cards, jobs = survey()
         sys.exit(0 if any(waits_on_model(j, cards, jobs) for j in jobs if j["state"] == "waiting") else 1)

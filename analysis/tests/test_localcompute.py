@@ -123,12 +123,13 @@ SETUP_SH = r'''#!/usr/bin/env bash
 D=$(dirname "$0")
 case $1 in
   start) [ -f "$D/cards-taken" ] && exit 75
+         [ -f "$D/no-memory" ] && { rm "$D/no-memory"; echo "torch: CUDA error: out of memory" >&2; exit 1; }
          "$0" stop; [ -f "$D/slow-start" ] && sleep 4
          python3 "$D/stub.py" "$2" "$3" >/dev/null 2>&1 & echo "$! $2" > "$D/running"
          for _ in $(seq 50); do curl -sf "http://127.0.0.1:$3/health" >/dev/null && exit 0; sleep 0.1; done; exit 1 ;;
   stop) [ -f "$D/running" ] && kill "$(cut -d' ' -f1 "$D/running")" 2>/dev/null; rm -f "$D/running"; exit 0 ;;
   running) [ -f "$D/running" ] && kill -0 "$(cut -d' ' -f1 "$D/running")" 2>/dev/null && cut -d' ' -f2 "$D/running"; exit 0 ;;
-  gpu-busy) [ -f "$D/gpu-busy" ] ;;
+  gpu-busy) if [ "${2:-}" = qwen4 ]; then [ -f "$D/gpu-busy-3090" ]; else [ -f "$D/gpu-busy" ] || [ -f "$D/gpu-busy-3090" ]; fi ;;
   gpu-wanted) [ -f "$D/gpu-wanted" ] ;;
 esac
 '''
@@ -216,9 +217,9 @@ def main():
         image_sh = os.path.join(stubd, "lc-image"); open(image_sh, "w").write(IMAGE_SH); os.chmod(image_sh, 0o755)
         open(os.path.join(stubd, "gpu-busy"), "w").close()
         port, pings = free_port(), os.path.join(d, "pings")
-        ports = {s: free_port() for s in ("main", "swarm", "big", "uncensored")}
+        ports = {s: free_port() for s in ("main", "swarm", "big", "uncensored", "qwen4")}
         env = {**os.environ, "LC_STATE": os.path.join(d, "state"), "LC_TOKENS": os.path.join(d, "tokens.json"),
-               "LC_SETUP": setup, "LC_PORTS": str(port), "LC_SETUP_PORTS": ",".join(f"{k}={v}" for k, v in ports.items()),
+               "LC_SETUP": setup, "GPU_ROOT": d, "LC_PORTS": str(port), "LC_SETUP_PORTS": ",".join(f"{k}={v}" for k, v in ports.items()),
                "LC_CHECK_EVERY": "1", "LC_IDLE_RETURN": "3", "LC_MAX_WAIT": "60", "LC_LINGER": "6", "LC_PING": f"tee -a {pings}",
                "LC_SANDBOX_SCOPE": os.environ.get("LC_SANDBOX_SCOPE", "0"), "LC_VIEW_GAP": "3", "LC_VIEW_LINGER": "4",
                "LC_IMAGE": image_sh, "LC_IMAGE_PORT": str(free_port()), "LC_IMAGE_IDLE": "3"}
@@ -295,7 +296,7 @@ def main():
             check(code == 200 and r["choices"][0]["message"]["content"] == "echo big", "model big: the service switches to big and answers")
             check(until(lambda: status()["loaded"] == "main", 15), "idle on big past LC_IDLE_RETURN: back to main")
             code, r = call("GET", "/v1/models")
-            check([m["id"] for m in r["data"]] == ["main", "swarm", "big", "uncensored"], "models list the setups")
+            check([m["id"] for m in r["data"]] == ["main", "swarm", "big", "uncensored", "qwen4"], "models list the setups")
 
             def flag(name, on):
                 path = os.path.join(stubd, name)
@@ -317,9 +318,24 @@ def main():
             th, got = chat_for_main()
             time.sleep(3)
             check(th.is_alive() and status()["loaded"] is None, "a chat for main waits while a GPU job holds a 3090")
+            code, r = call("POST", "/v1/chat/completions", {"model": "qwen4", "messages": [{"role": "user", "content": "hi"}]})
+            check(code == 200 and r["choices"][0]["message"]["content"] == "echo qwen4" and th.is_alive(),
+                  "a job on the 3090 Ti alone: qwen4 (the 3090 alone) loads and answers while main's chat still waits")
             flag("gpu-busy", False)
             th.join(30)
             check(got.get("r", (0,))[0] == 200 and status()["loaded"] == "main", "the job ends: main loads and the chat is answered")
+            flag("gpu-busy-3090", True)
+            time.sleep(1.5)
+            q4 = {}
+            th = threading.Thread(target=lambda: q4.update(r=call("POST", "/v1/chat/completions", {
+                "model": "qwen4", "messages": [{"role": "user", "content": "hi"}]})))
+            th.start()
+            time.sleep(4)
+            check(th.is_alive() and status()["loaded"] == "main", "a job on the 3090: a chat for qwen4 waits too")
+            flag("gpu-busy-3090", False)
+            th.join(30)
+            check(q4.get("r", (0,))[0] == 200 and status()["loaded"] == "qwen4", "that job ends: qwen4 loads and answers")
+            check(until(lambda: status()["loaded"] == "main", 20), "idle on qwen4 past LC_IDLE_RETURN: back to main")
             flag("gpu-wanted", True)
             until(lambda: status()["loaded"] is None, 15)
             flag("cards-taken", True); flag("gpu-wanted", False)
@@ -703,7 +719,7 @@ def main():
             check(init["result"]["serverInfo"]["name"] == "localcompute", "MCP: initialize")
             mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"); mcp.stdin.flush()
             names = [t["name"] for t in rpc(2, "tools/list")["result"]["tools"]]
-            check(names == ["ask", "swarm", "implement", "loop", "image", "steer", "job", "status", "cancel"], f"MCP: the tools {names}")
+            check(names == ["ask", "swarm", "implement", "loop", "image", "steer", "job", "status", "warm", "cancel"], f"MCP: the tools {names}")
             outp = os.path.join(d, "pics", "mock.png")
             r = rpc(20, "tools/call", {"name": "image", "arguments": {"prompt": "a mockup", "out": outp}})
             text = r["result"]["content"][0]["text"]

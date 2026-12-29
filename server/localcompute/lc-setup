@@ -2,6 +2,7 @@
 set -euo pipefail
 M=/opt/llm/engines/models/bench
 HQ=ghcr.io/syv-ai/hyperqwen:latest
+Q4=ghcr.io/syv-ai/hyperqwen-qwen4:latest
 STRATA=strata:477ac13-built
 U=/opt/llm/engines/models/uncensored/Huihui-Qwen3.8-27B-Abliterated-W4A16-AutoRound-hq
 LOG=${LC_LOG:-/var/lib/localcompute/setup}
@@ -30,7 +31,7 @@ start() {
   g3090=$(uuid "NVIDIA GeForce RTX 3090"); g3090ti=$(uuid "NVIDIA GeForce RTX 3090 Ti")
   [ -n "$g3090" ] && [ -n "$g3090ti" ] || { echo "lc-setup: the two 3090s were not found by name" >&2; return 1; }
   mkdir -p "$(dirname "$GPU_LOCK")"; exec 9>>"$GPU_LOCK"; flock 9
-  if "$GPU" busy; then echo "lc-setup: a GPU job holds a 3090" >&2; return $CARDS_TAKEN; fi
+  if "$GPU" busy "$setup"; then echo "lc-setup: a GPU job holds a 3090" >&2; return $CARDS_TAKEN; fi
   stop_all
   case $setup in
     main)
@@ -62,6 +63,10 @@ start() {
         --kv-cache-dtype fp8 --enable-prefix-caching --reasoning-parser qwen3 --reasoning-config "$WRAP" \
         --enable-auto-tool-choice --tool-call-parser qwen3_coder --tensor-parallel-size 2 --max-num-seqs 128 \
         --language-model-only >/dev/null ;;
+    qwen4)
+      $D run -d --name lc-qwen4 --init --gpus "\"device=$g3090\"" --ipc host \
+        -p "127.0.0.1:$port:8000" -v /opt/llm/engines/models/hyperqwen:/models -v hyperqwen-qwen4-cache:/cache \
+        -e MODE=agent -e MML=163840 -e LOOKUP=0 -e MODEL=/models/Qwen4-35B-A3B-HyperQwen -e LOW_RAM=1 "$Q4" >/dev/null ;;
     big)
       $D run --rm --entrypoint python3 -v bench-strata-data:/data "$STRATA" -c "import json, os
 p = '/data/config/strata-iq3_s-s.json'
@@ -73,11 +78,11 @@ if not os.path.exists(p):
         -p "127.0.0.1:$port:8080" -v "$M/flash/IQ3_S/IQ3_S:/gguf" -v bench-strata-data:/data \
         -e FAMILY=qwen -e MODEL=IQ3_S -e GGUF_DIR=/gguf -e CONTEXT=262144 -e VISION=no \
         -e CONFIG=/data/config/strata-iq3_s-s.json -e GPUS=0,1 "$STRATA" >/dev/null ;;
-    *) echo "lc-setup: unknown setup $setup (main, swarm, big, uncensored)" >&2; return 1 ;;
+    *) echo "lc-setup: unknown setup $setup (main, swarm, big, uncensored, qwen4)" >&2; return 1 ;;
   esac
   flock -u 9
   local url="http://127.0.0.1:$port"
-  for _ in $(seq 1 180); do
+  for _ in $(seq 1 "${LC_HEALTH_TRIES:-180}"); do
     curl -sf -m 5 "$url/health" >/dev/null 2>&1 && break
     if ! $D ps -q --filter "name=^lc-$setup$" | grep -q .; then
       mkdir -p "$LOG"; $D logs "lc-$setup" > "$LOG/lc-$setup.start.log" 2>&1 || true
@@ -89,16 +94,20 @@ if not os.path.exists(p):
   done
   curl -sf -m 600 "$url/v1/chat/completions" -H 'Content-Type: application/json' \
     -d "{\"model\":\"$setup\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hi.\"}],\"max_tokens\":8,\"chat_template_kwargs\":{\"enable_thinking\":false}}" \
-    >/dev/null || { echo "lc-setup: lc-$setup never answered" >&2; return 1; }
+    >/dev/null || { stop_all || true; echo "lc-setup: lc-$setup never answered, stopped it ($LOG/lc-$setup.engine.log)" >&2; return 1; }
 }
 
 case ${1:-} in
   start) start "${2:?setup}" "${3:?port}" ;;
   stop) stop_all ;;
   running) n=$($D ps --format '{{.Names}}' --filter "name=^lc-" | head -1); echo "${n#lc-}" ;;
-  gpu-busy) systemctl is-active -q comfyui@3090ti comfyui@3090 ||
+  gpu-busy) case ${2:-} in
+              qwen4) comfy="comfyui@3090" ;;
+              *) comfy="comfyui@3090ti comfyui@3090" ;;
+            esac
+            systemctl is-active -q $comfy ||
             $D ps --format '{{.Names}}' | grep -qE '^(bench-|hyperqwen-single-1$|hyperqwen-c-single-1$)' ||
-            "$GPU" busy ;;
+            "$GPU" busy ${2:-} ;;
   gpu-wanted) "$GPU" wanted ;;
   *) sed -n 2,13p "$0"; exit 1 ;;
 esac

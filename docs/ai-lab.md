@@ -189,6 +189,9 @@ The full day-by-day record: [history/changelog-detailed.md](history/changelog-de
 
 | Date | Change |
 |---|---|
+| 2026-12-29 | `main` starts again: the sessions' `nvidia-smi` wrapper had ended up inside the GPU containers and called itself forever ([gpu-jobs.md](gpu-jobs.md), The guard). A setup that hangs while starting is now stopped, so it no longer keeps the 3090s from the jobs in line (`analysis/tests/test_lc_setup.sh`). |
+| 2026-12-26 | The 3090s can only be rented for a stated time ([gpu-jobs.md](gpu-jobs.md), Rentals and the guard): `--minutes` is required, a job can open only its own card, ssh sessions cannot open the 3090s, `gpu-guard` stops unrented processes, `LC_PIN` is gone and `lc warm <model> --minutes N` replaces it. |
+| 2026-12-13 | Qwen4-35B-A3B as lcd setup `qwen4` on the RTX 3090 alone, beside GPU jobs on the 3090 Ti (`gpu busy qwen4`); Qwen Code's Web Shell on dev uses it over Tailscale HTTPS. |
 | 2026-12-01 | Doorbell gets a second key: `garden@dev` (svc on dev, `from="10.0.20.20"`, forced command) so the writing site's publisher on dev can ping the phone when a publish fails or stalls (`info`, plain, project `garden`). |
 | 2026-12-01 | The box as extra compute ([gpu-jobs.md](gpu-jobs.md)): `lc run -- <command>` runs any command from dev on a free card (a line, a time limit, the 3090s first); the model service keeps nothing loaded when idle and gives its cards to a waiting job; the heat guard stops jobs on a hot card. |
 | 09-24 | Project start: the Windows box repurposed for a local coding agent. |

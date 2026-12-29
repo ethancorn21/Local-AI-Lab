@@ -9,6 +9,8 @@ settings are the serving bench's decision (docs/serving-bench.md).
   setups  main   production's 4-bit Qwen3.8-27B across both 3090s: 8 agents at 128k. chat, implement, loop, verify jobs
           swarm  Qwen3.6-35B-A3B 4-bit across both 3090s, 64k a scout: swarm jobs (and chat)
           big    Flash-Next IQ3_S on Strata: one request at a time, 262k, reads long prompts 4x faster than main
+          qwen4  Qwen4-35B-A3B 4-bit (HyperQwen, MODE=agent) on the RTX 3090 alone: one request at a time, 160k,
+                 for coding harnesses (Qwen Code, pi) and the webchat
           image  Qwen-Image-2.1 on ComfyUI on the RTX 5060 Ti alone: image jobs, one at a time, beside whatever text
                  setup is loaded (no switch); started on the first image job, stopped after LC_IMAGE_IDLE s without
                  one, when the card goes back to the ancient-works matchers (lc-image)
@@ -27,6 +29,9 @@ settings are the serving bench's decision (docs/serving-bench.md).
                                       paths and text): its caller's alone, not even an admin's; for switchboard
           POST /jobs/<id>/cancel
           POST /jobs/<id>/approve     admin: start a job that waits for the owner's approval
+          POST /warm                  {"setup", "minutes"}: keep a setup loaded between requests until then (at most
+                                      WARM_MAX minutes; 0 ends it); it still leaves after WARM_IDLE s without a request
+                                      when a GPU job waits for its card
           GET  /status                what is loaded, what runs and waits, in expected order with expected starts
           GET  /view[?since=N&pv=M]   the public face (view.py): the lab as the swarm page draws it, every job shaped
                                       by its policy; tokens with the view scope (the page's feeder) or admins
@@ -70,17 +75,24 @@ MAX_WAIT = int(os.environ.get("LC_MAX_WAIT", "600"))
 IDLE_RETURN = int(os.environ.get("LC_IDLE_RETURN", "900"))
 IDLE_UNLOAD = int(os.environ.get("LC_IDLE_UNLOAD", "0"))
 CARDS_TAKEN = 75
-LINGER = {"uncensored": int(os.environ.get("LC_LINGER", "300"))}
+LINGER = {"uncensored": int(os.environ.get("LC_LINGER", "300")), "qwen4": int(os.environ.get("LC_LINGER", "300"))}
 TYPICAL_S = {"chat": 90, "implement": 900, "swarm": 1800, "verify": 600, "loop": 600,
              "image": 120}
-SWITCH_S = {"main": 85, "swarm": 115, "big": 105, "uncensored": 85}
+SWITCH_S = {"main": 85, "swarm": 115, "big": 105, "uncensored": 85, "qwen4": 140}
 WAVE_S = 150
 BACKFILL_MARGIN = 30
 CHECK_EVERY = int(os.environ.get("LC_CHECK_EVERY", "30"))
 PING_CMD = os.environ.get("LC_PING")
 SANDBOX_SCOPE = os.environ.get("LC_SANDBOX_SCOPE", "1") == "1"
 SETUPS = {"main": {"port": 8101, "seats": 8}, "swarm": {"port": 8102, "seats": 1}, "big": {"port": 8103, "seats": 1},
-          "uncensored": {"port": 8105, "seats": 8}}
+          "uncensored": {"port": 8105, "seats": 8}, "qwen4": {"port": 8108, "seats": 1}}
+ONE_CARD = ("qwen4",)
+WARM_MAX = 240
+WARM_IDLE = int(os.environ.get("LC_WARM_IDLE", "1800"))
+JOB_PATIENCE = int(os.environ.get("LC_JOB_PATIENCE", "300"))
+RETRY_AFTER = int(os.environ.get("LC_RETRY_AFTER", "60"))
+MEMORY_RETRIES = 3
+GPU_ROOT = os.environ.get("GPU_ROOT", "/opt/llm/gpu")
 for _kv in filter(None, os.environ.get("LC_SETUP_PORTS", "").split(",")):
     SETUPS[_kv.split("=")[0]]["port"] = int(_kv.split("=")[1])
 KINDS = ("chat", "swarm", "implement", "loop", "image")
@@ -442,6 +454,11 @@ class Service:
         self._day = (0.0, {})
         self.gpu_busy = False
         self.gpu_wanted = False
+        self.gpu_busy_one = False
+        self.wanted_since = None
+        self.memory_failures, self.retry_at = 0, 0.0
+        self.warm = self.saved_warm()
+        self.note_written = (None, 0.0)
         self.inflight = {s: 0 for s in (*SETUPS, "image")}
         self.seats = {s: 0 for s in (*SETUPS, "image")}
         self.waiting = []
@@ -466,6 +483,66 @@ class Service:
 
     def image_sh(self, *args, timeout=60):
         return subprocess.run([IMAGE_CMD, *args], capture_output=True, text=True, timeout=timeout)
+
+    @staticmethod
+    def warm_path():
+        return os.path.join(STATE, "warm.json")
+
+    def saved_warm(self):
+        try:
+            with open(self.warm_path()) as f:
+                saved = json.load(f)
+            return saved if saved["setup"] in SETUPS and time.time() < saved["until"] <= time.time() + WARM_MAX * 60 else None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def set_warm(self, warm):
+        self.warm = warm
+        with open(self.warm_path() + ".new", "w") as f:
+            json.dump(warm, f)
+        os.replace(self.warm_path() + ".new", self.warm_path())
+
+    def warm_setup(self, now):
+        return self.warm["setup"] if self.warm and now < self.warm["until"] else None
+
+    def rent_warm(self, who, spec):
+        now, minutes = time.time(), float(spec.get("minutes") or 0)
+        if minutes and spec.get("setup") not in SETUPS:
+            raise JobError(f"setup must be one of {', '.join(SETUPS)}")
+        if not 0 <= minutes <= WARM_MAX:
+            raise JobError(f"minutes must be between 1 and {WARM_MAX}: a model is kept warm for a stated time")
+        with self.cv:
+            if self.warm_setup(now) and self.warm["by"] != who["name"] and not who.get("admin"):
+                raise JobError(f"{self.warm['by']} keeps {self.warm['setup']} warm for {round((self.warm['until'] - now) / 60)} "
+                               "more minutes; requests to any model still queue and are answered")
+            self.set_warm({"setup": spec["setup"], "until": now + minutes * 60, "by": who["name"], "since": now}
+                          if minutes else None)
+            self.cv.notify_all()
+            return {"warm": self.warm_view(now)}
+
+    def warm_view(self, now):
+        if not self.warm_setup(now):
+            return None
+        return {"setup": self.warm["setup"], "by": self.warm["by"], "ends_in_s": round(self.warm["until"] - now)}
+
+    def tell_queue(self, now):
+        demand, own = self.demand(), self.loaded
+        wants = [] if self.held or self.paused else [s for s in demand if s != own]
+        note = {"setup": own, "busy": bool(own and (self.inflight[own] or own in demand)),
+                "warm_until": self.warm["until"] if own and self.warm_setup(now) == own else None,
+                "wants": wants[0] if wants else None}
+        if note == self.note_written[0] and now - self.note_written[1] < 60:
+            return
+        path = os.path.join(GPU_ROOT, "model.json")
+        with contextlib.suppress(OSError):
+            with open(path + ".new", "w") as f:
+                json.dump(note, f)
+            os.replace(path + ".new", path)
+            self.note_written = (note, now)
+
+    def owes_card(self, now):
+        return (self.gpu_wanted and self.wanted_since is not None and now - self.wanted_since > JOB_PATIENCE
+                and self.warm_setup(now) != self.loaded)
 
     def answers(self, setup):
         try:
@@ -527,7 +604,7 @@ class Service:
 
     def admit(self, setup, high, since):
         """a door chat for setup, waiting since then, may go now"""
-        if self.loaded != setup or self.switching or self.paused or self.held:
+        if self.loaded != setup or self.switching or self.paused or self.held or self.owes_card(time.time()):
             return False
         return (not self.draining or (high and not self.drain_high) or self.committed(since)
                 or self.backfill(setup, self.typical()["chat"], time.time()))
@@ -573,11 +650,13 @@ class Service:
         if now - self.last_check >= CHECK_EVERY:
             self.last_check = now
             busy = self.sh("gpu-busy").returncode == 0
+            busy_one = busy and self.sh("gpu-busy", ONE_CARD[0]).returncode == 0
             wanted = self.sh("gpu-wanted").returncode == 0
             running = self.sh("running").stdout.strip() or None
             lost = None
             with self.cv:
-                self.gpu_busy, self.gpu_wanted = busy, wanted
+                self.gpu_busy, self.gpu_busy_one, self.gpu_wanted = busy, busy_one, wanted
+                self.wanted_since = (self.wanted_since or now) if wanted else None
                 if self.loaded and running != self.loaded and not self.switching:
                     lost, self.loaded = self.loaded, None
                     self.held = (f"the {lost} server stopped without the service stopping it (the thermal guard, or a "
@@ -587,10 +666,13 @@ class Service:
                 log(self.held); ping(f"local-compute: {self.held}. Resume: lc resume")
         with self.cv:
             target = self.decide(now)
+            if target and not self.cards_free_for(target):
+                target = None
             leaving = None if target else self.leaving(now)
             if leaving:
                 self.loaded = None
             self.start_jobs()
+            self.tell_queue(now)
             self.cv.notify_all()
         if target:
             self.switch(target)
@@ -599,8 +681,20 @@ class Service:
 
     def leaving(self, now):
         own = self.loaded
-        if not own or self.switching or self.held or self.inflight[own] or self.demand():
+        if not own or self.switching or self.held or self.inflight[own]:
             return None
+        if self.owes_card(now):
+            return own, "a GPU job has waited long enough for its cards"
+        if self.demand():
+            return None
+        if self.warm_setup(now) == own:
+            if not self.gpu_wanted or now - max(self.last_busy, self.warm["since"]) < WARM_IDLE:
+                return None
+            self.set_warm(None)
+            return own, f"kept warm but not asked anything for {WARM_IDLE} s, and a GPU job waits for its cards"
+        if self.warm and self.warm["setup"] == own and self.gpu_wanted:
+            self.set_warm(None)
+            return own, "its warm time is over and a GPU job waits for its cards"
         if now - self.last_busy < LINGER.get(own, 0):
             return None
         if self.gpu_wanted:
@@ -618,9 +712,12 @@ class Service:
         between two jobs for it) until another setup's work has waited MAX_WAIT or is high; then it drains: it starts
         only its own high work (unless the drain is for older high work) and backfill, and the switch comes when
         nothing of it runs. Running work is never stopped."""
-        if self.held or self.paused or self.switching or self.gpu_busy:
+        if self.held or self.paused or self.switching or self.gpu_busy_one or now < self.retry_at:
             return None
-        own, dem = self.loaded, self.demand()
+        own, dem, warm = self.loaded, self.demand(), self.warm_setup(now)
+        if warm:
+            dem = {s: d for s, d in dem.items() if s in (warm, own) or d["high"]}
+        dem = {s: d for s, d in dem.items() if self.cards_free_for(s)}
         if own is None and self.gpu_wanted:
             return None
         if self.want == own:
@@ -630,6 +727,8 @@ class Service:
         others = {s: d for s, d in dem.items() if s != own}
         if not others:
             self.draining = self.drain_high = False
+            if warm and warm != own:
+                return warm if own is None or (self.inflight[own] == 0 and own not in dem) else None
             if own is None:
                 return IDLE_SETUP or None
             if (IDLE_SETUP and own != IDLE_SETUP and self.inflight[own] == 0 and own not in dem
@@ -650,6 +749,9 @@ class Service:
             return tgt
         return None
 
+    def cards_free_for(self, setup):
+        return not self.gpu_busy or (setup in ONE_CARD and not self.gpu_busy_one)
+
     def switch(self, target):
         with self.cv:
             prev, self.switching, self.loaded, self.draining = self.loaded, target, None, False
@@ -665,6 +767,7 @@ class Service:
         if r is not None and r.returncode == CARDS_TAKEN:
             with self.cv:
                 self.switching, self.gpu_busy = None, True
+                self.gpu_busy_one = self.gpu_busy_one or target in ONE_CARD
                 self.cv.notify_all()
             log(f"{target} not loaded: a GPU job holds a 3090")
             return
@@ -672,18 +775,25 @@ class Service:
             self.switching = None
             self.switches = (self.switches + [{"at": round(t0), "from": prev, "to": target, "s": round(time.time() - t0),
                                                "ok": ok}])[-20:]
+            crowded = not ok and "out of memory" in why and self.memory_failures < MEMORY_RETRIES
             if ok:
                 self.loaded, self.last_busy, self.since = target, time.time(), t0
+                self.memory_failures = 0
+            elif crowded:
+                self.memory_failures += 1
+                self.retry_at = time.time() + RETRY_AFTER
             else:
                 self.held = f"{target} did not start: {why}"
             self.cv.notify_all()
         log(f"{target} {'up' if ok else 'FAILED'} after {time.time() - t0:.0f} s")
-        if not ok:
+        if crowded:
+            log(f"{target} ran out of card memory, attempt {self.memory_failures} of {MEMORY_RETRIES}; again in {RETRY_AFTER} s")
+        elif not ok:
             ping(f"local-compute: {self.held[:300]}. Resume: lc resume")
 
     def start_jobs(self):
         s = self.loaded
-        if not s or self.switching or self.paused or self.held:
+        if not s or self.switching or self.paused or self.held or self.owes_card(time.time()):
             return
         now, typ = time.time(), self.typical()
         for j in self.line(s):
@@ -1445,7 +1555,7 @@ class Service:
         now = time.time()
         with self.cv:
             st = {"loaded": self.loaded, "switching": self.switching, "held": self.held, "paused": self.paused,
-                  "draining": self.draining, "draining_for_high": self.drain_high, "gpu_busy_with_bench": self.gpu_busy,
+                  "warm": self.warm_view(now), "draining": self.draining, "draining_for_high": self.drain_high, "gpu_busy_with_bench": self.gpu_busy,
                   "inflight": dict(self.inflight), "chat_running": len(self.door), "chat_waiting": len(self.waiting),
                   "switches": self.switches[-5:], "typical_s": {k: round(v) for k, v in self.typical().items()},
                   "switch_s": {s: round(self.switch_s(s)) for s in SETUPS},
@@ -1646,6 +1756,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     with SVC.cv:
                         SVC.cv.notify_all()
                     return self.reply(200, job_view(SVC.jobs.get(m[1])))
+            if method == "POST" and path == "/warm":
+                if "chat" not in who.get("scopes", KINDS):
+                    return self.reply(403, {"error": "this token may not keep a model warm"})
+                return self.reply(200, SVC.rent_warm(who, json.loads(self.body(1 << 16) or b"{}")))
             if method == "POST" and path.startswith("/admin/"):
                 if not who.get("admin"):
                     return self.reply(403, {"error": "admin only"})
@@ -1654,7 +1768,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if path == "/admin/pause":
                         SVC.paused = True
                     elif path == "/admin/resume":
-                        SVC.paused, SVC.held = False, None
+                        SVC.paused, SVC.held, SVC.memory_failures = False, None, 0
                     elif path == "/admin/load":
                         if spec.get("setup") not in SETUPS:
                             return self.reply(400, {"error": "setup must be main, swarm or big"})

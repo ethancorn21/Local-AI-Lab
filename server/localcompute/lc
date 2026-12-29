@@ -2,10 +2,12 @@
 """lc: the AI box from a terminal: its graphics cards for any command, and its local models.
 
 GPU jobs (docs/local-compute.md, GPU jobs). Run from the project folder; call lc bare, with no pipe and no cd before it.
-  lc run [--gb 8] [--cards 1] [--minutes 60] -- <command>
+  lc run --minutes N [--gb 8] [--cards 1] -- <command>
                                 copies this project to the box, waits in line for a free card with that much
                                 memory, runs the command there, and prints the job's id, state and the end of its log.
-                                It stops at --minutes unless extended. Still going after --wait (100 s): lc wait <id>.
+                                You rent the card for --minutes N (required, a guess is fine, at most 480): it is given
+                                back when the command ends, or at N minutes unless extended, or after 15 min at 0% while
+                                someone waits for it. Still going after --wait (100 s): lc wait <id>.
         --pull PATH             copy PATH (written by the job) back here when it ends (repeatable)
         --dir FOLDER            the project folder on dev, when the shell is not in it
         --at BOXDIR             run in a folder that already lives on the box; nothing is copied
@@ -24,6 +26,9 @@ Local models (lc_client.py says where the service is and which token):
   lc jobs [--all]               your jobs (--all: everyone's, admin)
   lc job <id> [--wait N]        one job, with its result once done
   lc ask "<prompt>" [--setup main|big|uncensored] [--file F]... [--high]   a quick question (--high: next in line)
+  lc warm <setup> --minutes N   keep a model loaded between requests for N minutes (at most 240), then it may leave;
+                                without this it loads on the first request (2 min) and leaves when idle
+  lc warm --off                 end your warm time now
   lc cancel <id>
   admin (~/.config/localcompute/admin-token):
   lc approve <id>               start a job held for approval (GrokBot's swarm and implement jobs)
@@ -47,6 +52,7 @@ TOO_WIDE = [os.path.expanduser(p) for p in ("~", "~/code", "~/code/projects", "~
 GPU_ID = re.compile(r"g[0-9a-f]{6}")
 STILL_GOING = 75
 COPY_LIMIT_GB = 2
+WARMABLE = ["main", "swarm", "big", "uncensored", "qwen4"]
 
 
 def box(*args, stdin=None, capture=False):
@@ -99,7 +105,10 @@ def copy_back(root, rel, name, paths):
 def gpu_run(a):
     command = a.command[1:] if a.command[:1] == ["--"] else a.command
     if not command:
-        sys.exit("lc: no command; lc run [--gb 8] -- <command>")
+        sys.exit("lc: no command; lc run --minutes N [--gb 8] -- <command>")
+    if not a.minutes:
+        sys.exit("lc: say how long you need the card: lc run --minutes N -- <command>. A guess is fine (at most 480): the card "
+                 "is given back as soon as the command ends, and lc extend <id> <minutes> adds time while it runs")
     here = os.path.abspath(a.dir or os.getcwd())
     if a.at:
         root, rel, name, folder = None, None, a.name or os.path.basename(a.at.rstrip("/")), a.at
@@ -148,7 +157,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("run")
     p.add_argument("--gb", type=float, default=8); p.add_argument("--cards", type=int, default=1)
-    p.add_argument("--minutes", type=float, default=60); p.add_argument("--mem", type=float, default=12)
+    p.add_argument("--minutes", type=float); p.add_argument("--mem", type=float, default=12)
     p.add_argument("--dir"); p.add_argument("--name"); p.add_argument("--at"); p.add_argument("--big", action="store_true")
     p.add_argument("--wait", type=float, default=100); p.add_argument("--tail", type=int, default=20)
     p.add_argument("--pull", action="append", default=[]); p.add_argument("command", nargs=argparse.REMAINDER)
@@ -166,11 +175,13 @@ def main():
     p = sub.add_parser("ask"); p.add_argument("prompt"); p.add_argument("--setup", default="main")
     p.add_argument("--file", action="append", default=[]); p.add_argument("--no-thinking", action="store_true")
     p.add_argument("--high", action="store_true")
+    p = sub.add_parser("warm"); p.add_argument("setup", nargs="?", choices=WARMABLE)
+    p.add_argument("--minutes", type=float); p.add_argument("--off", action="store_true")
     p = sub.add_parser("cancel"); p.add_argument("id")
     p = sub.add_parser("approve"); p.add_argument("id")
     p = sub.add_parser("pause"); p.add_argument("--stop", action="store_true")
     sub.add_parser("resume")
-    p = sub.add_parser("load"); p.add_argument("setup", choices=["main", "swarm", "big", "uncensored"])
+    p = sub.add_parser("load"); p.add_argument("setup", choices=WARMABLE)
     a = ap.parse_args()
     if a.cmd in ("run", "cards", "wait", "log", "extend", "stop", "pull") or GPU_ID.fullmatch(getattr(a, "id", "") or ""):
         sys.exit(gpu_command(a))
@@ -182,7 +193,9 @@ def main():
         elif a.cmd == "queue":
             st = c.call("GET", "/status")
             now = f"switching to {st['switching']}" if st["switching"] else f"{st['loaded'] or 'nothing'} loaded"
-            flags = [f for f, on in (("paused", st["paused"]), (f"held: {st['held']}", st["held"]),
+            warm = st.get("warm")
+            flags = [f for f, on in ((f"{warm['setup']} kept warm {lc.mins(warm['ends_in_s'])} more by {warm['by']}" if warm else "", warm),
+                                     ("paused", st["paused"]), (f"held: {st['held']}", st["held"]),
                                      ("draining for high work" if st["draining_for_high"] else "draining", st["draining"]),
                                      ("the bench holds the GPUs", st["gpu_busy_with_bench"])) if on]
             print(", ".join([now] + flags) + f"; door chats {st['chat_running']} running, {st['chat_waiting']} waiting")
@@ -203,6 +216,10 @@ def main():
                                          "priority": "high" if a.high else "normal",
                                          "messages": [{"role": "user", "content": "\n\n".join(parts + [a.prompt])}]})
             print(lc.describe(c.wait(j["id"], 3600)))
+        elif a.cmd == "warm":
+            if not a.off and not (a.setup and a.minutes):
+                sys.exit("lc: say which model and for how long: lc warm qwen4 --minutes 60 (or lc warm --off)")
+            print(json.dumps(c.call("POST", "/warm", {"setup": a.setup, "minutes": 0 if a.off else a.minutes}), indent=1))
         elif a.cmd == "cancel":
             print(lc.describe(c.call("POST", f"/jobs/{a.id}/cancel")))
         elif a.cmd == "approve":

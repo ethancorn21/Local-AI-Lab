@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""gpu-guard: nothing stays on a 3090 without a rental (docs/gpu-jobs.md, The guard). Runs as root (gpu-guard.service).
+
+  gpu-guard            fence the agents' login sessions off the 3090s, then stop unrented processes on them
+  gpu-guard --look     print what is on the 3090s and what would be stopped, once; changes nothing
+"""
+import argparse, importlib.machinery, importlib.util, os, pwd, re, signal, subprocess, sys, time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("gpu", os.environ.get("GPU_SCRIPT", os.path.join(HERE, "gpu")))
+gpu = importlib.util.module_from_spec(importlib.util.spec_from_loader("gpu", loader))
+loader.exec_module(gpu)
+
+AGENT = os.environ.get("GPU_AGENT", "claude")
+MODEL_CONTAINERS = ("lc-main", "lc-swarm", "lc-big", "lc-uncensored", "lc-qwen4")
+OWNER_TOOLS = re.compile(r"^(bench-.*|hyperqwen-(c-)?single-1|comfyui@.*\.service|llama-server\.service)$")
+GRACE_S = float(os.environ.get("GPU_GRACE_S", "20"))
+SWEEP_S = float(os.environ.get("GPU_SWEEP_S", "5"))
+FENCE_S = 300
+FENCED_SLICE = os.environ.get("GPU_FENCED_SLICE", "")
+DOCKER = gpu.DOCKER.split() or ["docker"]
+ADVICE = "rent a card instead: lc run --minutes N -- <command> (on the box: gpu rent --minutes N -- <command>)"
+
+
+def cgroup(pid):
+    try:
+        with open(f"/proc/{pid}/cgroup") as f:
+            return f.read().strip().rpartition("::")[2]
+    except OSError:
+        return None
+
+
+def age(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            started = int(f.read().rpartition(")")[2].split()[19]) / os.sysconf("SC_CLK_TCK")
+        with open("/proc/uptime") as f:
+            return float(f.read().split()[0]) - started
+    except (OSError, IndexError, ValueError):
+        return 0.0
+
+
+def container_name(cid):
+    return (gpu.text_of([*DOCKER, "inspect", "-f", "{{.Name}}", cid]) or cid[:12]).strip().lstrip("/")
+
+
+def owner_of(path):
+    container = re.search(r"docker-([0-9a-f]{64})\.scope", path)
+    if container:
+        return "container", container_name(container[1])
+    login = re.search(r"/user-(\d+)\.slice", path)
+    if login:
+        return "login", int(login[1])
+    units = [part for part in path.split("/") if part.endswith((".service", ".scope"))]
+    return ("unit", units[-1]) if units else ("other", path)
+
+
+def verdict(kind, name, uuid, minutes, rented, agent_uid):
+    if kind == "unit" and uuid in rented.get(name, ()):
+        return None
+    if kind == "container" and name in MODEL_CONTAINERS:
+        return None
+    if kind == "login" and name != agent_uid:
+        return None
+    if kind in ("unit", "container") and OWNER_TOOLS.match(name):
+        return f"on the card for more than {gpu.MAX_MINUTES} minutes" if minutes > gpu.MAX_MINUTES else None
+    return "not rented"
+
+
+def strays():
+    names = {c["uuid"]: c["name"] for c in gpu.read_cards() if c["name"] in gpu.MODEL_CARDS}
+    rented = {gpu.unit(j["id"]): j["uuids"] for j in gpu.all_jobs() if j["state"] == "running"}
+    agent_uid = pwd.getpwnam(AGENT).pw_uid
+    found = []
+    for app in gpu.read_apps():
+        path = cgroup(app["pid"])
+        if app["uuid"] not in names or not path:
+            continue
+        kind, name = owner_of(path)
+        why = verdict(kind, name, app["uuid"], age(app["pid"]) / 60, rented, agent_uid)
+        found.append({**app, "card": names[app["uuid"]], "kind": kind, "owner": name, "why": why})
+    return found
+
+
+def tell(pid, text):
+    try:
+        with open(os.open(f"/proc/{pid}/fd/2", os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK), "w") as f:
+            f.write(f"\n[gpu-guard] {text}\n")
+    except (OSError, ValueError):
+        pass
+
+
+def end_process(pid):
+    for sig, patience in ((signal.SIGTERM, 10), (signal.SIGKILL, 2)):
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            return
+        end = time.time() + patience
+        while time.time() < end and os.path.exists(f"/proc/{pid}"):
+            time.sleep(0.2)
+
+
+def evict(stray):
+    what = f"{os.path.basename(stray['name'])} on the {stray['card']} ({stray['kind']} {stray['owner']}): {stray['why']}"
+    with open(os.path.join(gpu.ROOT, "guard.log"), "a") as f:
+        f.write(f"{int(time.time())} {what}\n")
+    print(f"stopped {what}", flush=True)
+    tell(stray["pid"], f"stopped {what}; {ADVICE}")
+    if stray["kind"] == "container":
+        subprocess.run([*DOCKER, "stop", "-t", "10", stray["owner"]], capture_output=True)
+    elif stray["kind"] == "unit" and stray["owner"].endswith(".service"):
+        subprocess.run(["systemctl", "stop", stray["owner"]], capture_output=True)
+    else:
+        end_process(stray["pid"])
+
+
+def fence_logins():
+    small = [c["uuid"] for c in gpu.read_cards() if c["name"] not in gpu.MODEL_CARDS]
+    gpu.fence(FENCED_SLICE or f"user-{pwd.getpwnam(AGENT).pw_uid}.slice", small)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--look", action="store_true")
+    if ap.parse_args().look:
+        for s in strays():
+            print(f"{s['card']:12s} pid {s['pid']} {os.path.basename(s['name'])} {s['used']} MiB, {s['kind']} {s['owner']}: "
+                  + (f"WOULD STOP, {s['why']}" if s["why"] else "ok"))
+        return
+    fenced_at = 0.0
+    while True:
+        try:
+            if time.time() - fenced_at > FENCE_S:
+                fence_logins()
+                fenced_at = time.time()
+            for stray in strays():
+                if stray["why"] and age(stray["pid"]) > GRACE_S:
+                    evict(stray)
+        except (Exception, SystemExit) as e:
+            print(f"gpu-guard: {e}", file=sys.stderr, flush=True)
+        time.sleep(SWEEP_S)
+
+
+if __name__ == "__main__":
+    main()

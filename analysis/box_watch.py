@@ -7,7 +7,7 @@ glob over every project), prints a short digest, and remembers when it last look
 usage: python3 analysis/box_watch.py [--sessions DIR] [--state FILE] [--since ISO] [--skip SESSION] [--keep]"""
 SESSIONS = os.path.expanduser("~/.claude/projects/") + os.path.expanduser("~/code/projects").replace("/", "-")
 STATE = os.path.expanduser("~/.cache/box-watch/state.json")
-POINTER = "lc run --gb 12"
+POINTER = "lc run --minutes 30 --gb 12"
 WATCHER = "analysis/box_watch.py"
 LONG_S = 30
 SHOWN = 14

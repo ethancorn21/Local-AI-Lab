@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+REAL=/opt/llm/comfyui/venv/bin/python
+case "${1:-}" in
+  */main.py) exec "$(dirname "$(readlink -f "$0")")/gpu" rent --name foundry3d --gb 20 --mem 22 --minutes "${GPU_RENT_MINUTES:-120}" -- "$REAL" "$@" ;;
+esac
+exec "$REAL" "$@"

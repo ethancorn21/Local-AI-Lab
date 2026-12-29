@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+REAL=/opt/llm/render/blender-5.2.2-linux-x64/blender
+for word in "$@"; do
+  case $word in
+    --python|-P) exec "$(dirname "$(readlink -f "$0")")/gpu" rent --name foundry3d-finish --beside foundry3d --gb 8 --minutes "${GPU_RENT_MINUTES:-60}" -- "$REAL" "$@" ;;
+  esac
+done
+exec "$REAL" "$@"
